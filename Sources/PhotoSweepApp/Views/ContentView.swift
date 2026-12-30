@@ -13,6 +13,8 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 226, ideal: 244, max: 275)
         } detail: {
             VStack(spacing: 0) {
+                serverWarmBanner
+
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         if vm.viewMode == .grid {
@@ -350,5 +352,72 @@ struct ContentView: View {
         }
         guard let item = vm.selectedItem else { return }
         vm.setDecision(dec, for: item.id, advanceIfAppropriate: dec != .undecided)
+    }
+
+    @ViewBuilder
+    private var serverWarmBanner: some View {
+        if let warm = vm.mediaServerWarmStatus, warm.isRunning {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Image(systemName: "externaldrive.connected.to.line.below.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Darkroom.nas)
+                    Text("Unraid Server warming previews & provenance · \(warm.processed) / \(warm.total) (\(Int(warm.ratePerSec.rounded()))/s) · \(ByteFmt.compact(warm.cacheBytes)) on Unraid SSD")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Darkroom.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    ProgressView(value: warm.fraction)
+                        .tint(Darkroom.nas)
+                        .frame(width: 140)
+                    Button("Stop") {
+                        vm.cancelServerWarm()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Darkroom.nas.opacity(0.08))
+                Divider().overlay(Darkroom.nas.opacity(0.28))
+            }
+        } else if vm.showStartupWarmBanner {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Darkroom.nas)
+                    Text("Unraid Preview Server ready — warm thumbnails & provenance on server (0 GB on Mac SSD)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Darkroom.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Toggle("Auto-warm on launch", isOn: $vm.thresholds.autoWarmOnLaunch)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Darkroom.textSecondary)
+                        .fixedSize()
+                    Button(vm.isStartingServerWarm ? "Starting…" : "Warm Now") {
+                        vm.startServerWarm()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Darkroom.nas)
+                    .foregroundStyle(.black)
+                    .controlSize(.small)
+                    .disabled(vm.isStartingServerWarm)
+                    Button("Not Now") {
+                        vm.dismissStartupWarmBanner()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Darkroom.nas.opacity(0.08))
+                Divider().overlay(Darkroom.nas.opacity(0.28))
+            }
+        }
     }
 }

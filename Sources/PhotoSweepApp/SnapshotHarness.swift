@@ -163,7 +163,35 @@ enum SnapshotHarness {
             render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("15_sibling_compare_loupe_1440x900.png"))
         }
 
-        print("Rendered 15 snapshots to \(outputDirectory.path)")
+        // 16. Startup Server Pre-Warm Banner (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.largePhotos)
+            vm.mediaServerReachable = true
+            vm.showStartupWarmBanner = true
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("16_server_warm_banner_1440x900.png"))
+        }
+
+        // 17. Active Server Warm Progress Strip (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.largePhotos)
+            vm.mediaServerReachable = true
+            vm.mediaServerWarmStatus = MediaServerWarmStatus(
+                jobId: "demo-warm",
+                status: "running",
+                total: 44573,
+                processed: 18420,
+                cachedHits: 12100,
+                generated: 6320,
+                failed: 0,
+                cacheBytes: 1_420_000_000,
+                ratePerSec: 18.4
+            )
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("17_server_warm_progress_1440x900.png"))
+        }
+
+        print("Rendered 17 snapshots to \(outputDirectory.path)")
     }
 
     private static func render<V: View>(_ view: V, size: CGSize, to url: URL) {

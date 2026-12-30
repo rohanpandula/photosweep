@@ -34,12 +34,21 @@ public actor ThumbnailService {
     public static let shared = ThumbnailService()
 
     private let cache = NSCache<NSString, NSImage>()
+    private var mediaServerBaseURL: URL?
+    private var mediaServerEnabled: Bool = false
+    private var nasRootPath: String = "/Volumes/Media/Photos"
     private var inFlightCount = 0
     private let maxConcurrent = 8
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
     public init() {
         cache.countLimit = 450
+    }
+
+    public func configureMediaServer(baseURL: String, nasRootPath: String, enabled: Bool) {
+        self.mediaServerBaseURL = UnraidMediaServerClient.normalizedBaseURL(baseURL)
+        self.nasRootPath = nasRootPath
+        self.mediaServerEnabled = enabled && (self.mediaServerBaseURL != nil)
     }
 
     private func acquireSlot() async {
@@ -93,7 +102,21 @@ public actor ThumbnailService {
             return ThumbnailResult(image: img, isInCloud: false, sourceLabel: allowNetwork ? "icloud" : "photokit")
         }
 
-        // 2. Fallback to verified local Unraid icloudpd NAS copy (LAN SMB, zero iCloud download!)
+        // 2. Try fast Unraid Preview Server HTTP cache only when reachable (zero Mac SSD usage, no offline stall)
+        if mediaServerEnabled,
+           let baseURL = mediaServerBaseURL,
+           let rel = UnraidMediaServerClient.relativeNasPath(nasPath: nasFallbackPath, nasRootPath: nasRootPath),
+           let jpegData = await UnraidMediaServerClient.fetchThumbnailData(
+               baseURL: baseURL,
+               relativePath: rel,
+               maxSide: max(targetSize.width, targetSize.height) <= 640 ? 640 : 1280
+           ),
+           let serverImg = NSImage(data: jpegData) {
+            cache.setObject(serverImg, forKey: key)
+            return ThumbnailResult(image: serverImg, isInCloud: false, sourceLabel: "server")
+        }
+
+        // 3. Fallback to verified local Unraid icloudpd NAS copy (LAN SMB, zero iCloud download!)
         if let nasPath = nasFallbackPath, FileManager.default.fileExists(atPath: nasPath) {
             if let nasImg = loadLocalFileThumbnail(path: nasPath, maxPixel: Int(max(targetSize.width, targetSize.height))) {
                 cache.setObject(nasImg, forKey: key)

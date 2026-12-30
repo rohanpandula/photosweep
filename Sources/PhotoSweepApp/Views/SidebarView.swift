@@ -224,6 +224,68 @@ struct SidebarView: View {
                             .padding(8)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: 7).fill(Darkroom.card))
+
+                            // Unraid Preview & Provenance Server
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(vm.mediaServerReachable ? Darkroom.keep : Darkroom.textTertiary)
+                                        .frame(width: 6, height: 6)
+                                    Text(vm.mediaServerReachable ? "Preview Server Ready" : "Preview Server")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(vm.mediaServerReachable ? Darkroom.keep : Darkroom.textSecondary)
+                                    Spacer()
+                                    if vm.mediaServerReachable && vm.mediaServerCachedCount > 0 {
+                                        Text(ByteFmt.compact(vm.mediaServerCacheBytes))
+                                            .font(.system(size: 9.5).monospacedDigit())
+                                            .foregroundStyle(Darkroom.textTertiary)
+                                    }
+                                }
+                                HStack(spacing: 4) {
+                                    TextField("http://unraid.local:8791", text: $vm.thresholds.mediaServerURL)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .controlSize(.mini)
+                                        .onSubmit {
+                                            vm.testMediaServerConnection()
+                                        }
+                                    Button("Test") {
+                                        vm.testMediaServerConnection()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                                Toggle("Auto-warm on launch", isOn: $vm.thresholds.autoWarmOnLaunch)
+                                    .toggleStyle(.checkbox)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Darkroom.textSecondary)
+                                if vm.mediaServerReachable && vm.mediaServerCachedCount > 0 {
+                                    Text("\(vm.mediaServerCachedCount) cached on Unraid SSD")
+                                        .font(.system(size: 9.5).monospacedDigit())
+                                        .foregroundStyle(Darkroom.textTertiary)
+                                }
+                                if let warm = vm.mediaServerWarmStatus, warm.isRunning {
+                                    HStack(spacing: 6) {
+                                        ProgressView(value: warm.fraction)
+                                            .tint(Darkroom.nas)
+                                        Button("Stop") {
+                                            vm.cancelServerWarm()
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                } else {
+                                    Button(vm.isStartingServerWarm ? "Starting…" : "Warm Previews") {
+                                        vm.startServerWarm()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .disabled(!vm.mediaServerReachable || vm.isStartingServerWarm)
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(Darkroom.card))
                         }
                         .padding(.top, 8)
                     } label: {

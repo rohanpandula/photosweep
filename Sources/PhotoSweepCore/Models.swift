@@ -331,6 +331,8 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
     public var includeHiddenAssets: Bool
     public var nasPhotosPath: String
     public var unraidIndexPath: String
+    public var mediaServerURL: String
+    public var autoWarmOnLaunch: Bool
 
     public init(
         minVideoMB: Int = 250,
@@ -342,7 +344,9 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
         deepScanAllPhotos: Bool = false,
         includeHiddenAssets: Bool = false,
         nasPhotosPath: String = "/Volumes/Media/Photos",
-        unraidIndexPath: String = "/Volumes/Media/PhotoSweep-Index/unraid_index.json"
+        unraidIndexPath: String = "/Volumes/Media/PhotoSweep-Index/unraid_index.json",
+        mediaServerURL: String = "",
+        autoWarmOnLaunch: Bool = false
     ) {
         self.minVideoMB = minVideoMB
         self.minLargePhotoMB = minLargePhotoMB
@@ -354,6 +358,8 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
         self.includeHiddenAssets = includeHiddenAssets
         self.nasPhotosPath = nasPhotosPath
         self.unraidIndexPath = unraidIndexPath
+        self.mediaServerURL = mediaServerURL
+        self.autoWarmOnLaunch = autoWarmOnLaunch
     }
 
     public init(from decoder: Decoder) throws {
@@ -368,6 +374,8 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
         self.includeHiddenAssets = try c.decodeIfPresent(Bool.self, forKey: .includeHiddenAssets) ?? false
         self.nasPhotosPath = try c.decodeIfPresent(String.self, forKey: .nasPhotosPath) ?? "/Volumes/Media/Photos"
         self.unraidIndexPath = try c.decodeIfPresent(String.self, forKey: .unraidIndexPath) ?? "/Volumes/Media/PhotoSweep-Index/unraid_index.json"
+        self.mediaServerURL = try c.decodeIfPresent(String.self, forKey: .mediaServerURL) ?? ""
+        self.autoWarmOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoWarmOnLaunch) ?? false
     }
 
     public static let cacheMinVideoMB = 50

@@ -21,5 +21,6 @@ RUN pip install --no-cache-dir \
 
 WORKDIR /app
 COPY indexer.py /app/indexer.py
+COPY media_server.py /app/media_server.py
 
 ENTRYPOINT ["python3", "/app/indexer.py"]

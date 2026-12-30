@@ -11,6 +11,8 @@ public struct CullSessionState: Codable, Sendable {
     public var downscalePreset: DownscalePreset
     public var videoTranscodePreset: VideoTranscodePreset
     public var executionOptions: ActionExecutionOptions
+    public var mediaServerURL: String?
+    public var autoWarmOnLaunch: Bool?
     public var updatedAt: Date
 
     public init(
@@ -23,6 +25,8 @@ public struct CullSessionState: Codable, Sendable {
         downscalePreset: DownscalePreset = DownscalePreset(),
         videoTranscodePreset: VideoTranscodePreset = VideoTranscodePreset(),
         executionOptions: ActionExecutionOptions = ActionExecutionOptions(),
+        mediaServerURL: String? = nil,
+        autoWarmOnLaunch: Bool? = nil,
         updatedAt: Date = Date()
     ) {
         self.decisions = decisions
@@ -34,6 +38,8 @@ public struct CullSessionState: Codable, Sendable {
         self.downscalePreset = downscalePreset
         self.videoTranscodePreset = videoTranscodePreset
         self.executionOptions = executionOptions
+        self.mediaServerURL = mediaServerURL
+        self.autoWarmOnLaunch = autoWarmOnLaunch
         self.updatedAt = updatedAt
     }
 }

@@ -45,6 +45,23 @@ public final class AppViewModel: ObservableObject {
             if thresholds.nasPhotosPath != oldValue.nasPhotosPath {
                 refreshNASAvailability()
             }
+            if thresholds.mediaServerURL != oldValue.mediaServerURL {
+                if !isRestoringSession {
+                    resetMediaServerState()
+                }
+                let url = thresholds.mediaServerURL
+                let root = thresholds.nasPhotosPath
+                Task { await ThumbnailService.shared.configureMediaServer(baseURL: url, nasRootPath: root, enabled: false) }
+            } else if thresholds.nasPhotosPath != oldValue.nasPhotosPath {
+                let url = thresholds.mediaServerURL
+                let root = thresholds.nasPhotosPath
+                let enabled = mediaServerReachable
+                Task { await ThumbnailService.shared.configureMediaServer(baseURL: url, nasRootPath: root, enabled: enabled) }
+            }
+            if thresholds.mediaServerURL != oldValue.mediaServerURL ||
+                thresholds.autoWarmOnLaunch != oldValue.autoWarmOnLaunch {
+                scheduleSessionSave()
+            }
         }
     }
     @Published public var downscalePreset = DownscalePreset() {
@@ -103,6 +120,12 @@ public final class AppViewModel: ObservableObject {
     @Published public var streamDeckConnected: Bool = false
     @Published public var nasAvailable: Bool = false
     @Published public var unraidIndexSummary: String? = nil
+    @Published public var mediaServerReachable: Bool = false
+    @Published public var mediaServerCachedCount: Int = 0
+    @Published public var mediaServerCacheBytes: Int64 = 0
+    @Published public var mediaServerWarmStatus: MediaServerWarmStatus? = nil
+    @Published public var showStartupWarmBanner: Bool = false
+    @Published public var isStartingServerWarm: Bool = false
 
     @Published public var isScanning: Bool = false
     @Published public var scanPhase: String = ""
@@ -152,6 +175,8 @@ public final class AppViewModel: ObservableObject {
     private var isRestoringSession = false
     private var saveSessionTask: Task<Void, Never>?
     private var inspectTask: Task<Void, Never>?
+    private var warmPollTask: Task<Void, Never>?
+    private var serverGeneration: Int = 0
 
     // Revision-cached derived collections so 68k+ libraries & Stream Deck dials stay fast
     private var filterRevision: Int = 1
@@ -220,6 +245,12 @@ public final class AppViewModel: ObservableObject {
         downscalePreset = s.downscalePreset
         executionOptions = s.executionOptions
         executionOptions.videoTranscodePreset = s.videoTranscodePreset
+        if let serverURL = s.mediaServerURL {
+            thresholds.mediaServerURL = serverURL
+        }
+        if let autoWarm = s.autoWarmOnLaunch {
+            thresholds.autoWarmOnLaunch = autoWarm
+        }
         if let sid = s.selectedItemId, allItems.contains(where: { $0.id == sid }) {
             selectedItemId = sid
         }
@@ -241,6 +272,8 @@ public final class AppViewModel: ObservableObject {
             downscalePreset: downscalePreset,
             videoTranscodePreset: executionOptions.videoTranscodePreset,
             executionOptions: executionOptions,
+            mediaServerURL: thresholds.mediaServerURL,
+            autoWarmOnLaunch: thresholds.autoWarmOnLaunch,
             updatedAt: Date()
         )
         let store = sessionStore
@@ -489,6 +522,233 @@ public final class AppViewModel: ObservableObject {
         compareSiblingOwnerId = nil
     }
 
+    private func resetMediaServerState() {
+        serverGeneration += 1
+        warmPollTask?.cancel()
+        warmPollTask = nil
+        mediaServerReachable = false
+        mediaServerCachedCount = 0
+        mediaServerCacheBytes = 0
+        mediaServerWarmStatus = nil
+        showStartupWarmBanner = false
+        isStartingServerWarm = false
+    }
+
+    public func checkMediaServerOnLaunch() {
+        performMediaServerCheck(allowLaunchAutoWarm: true, showBannerIfIdle: true)
+    }
+
+    public func testMediaServerConnection() {
+        performMediaServerCheck(allowLaunchAutoWarm: false, showBannerIfIdle: false)
+    }
+
+    private func performMediaServerCheck(allowLaunchAutoWarm: Bool, showBannerIfIdle: Bool) {
+        let rawURL = thresholds.mediaServerURL
+        let nasRoot = thresholds.nasPhotosPath
+        if demoMode {
+            if UnraidMediaServerClient.normalizedBaseURL(rawURL) != nil {
+                mediaServerReachable = true
+            }
+            return
+        }
+        serverGeneration += 1
+        let gen = serverGeneration
+        guard let baseURL = UnraidMediaServerClient.normalizedBaseURL(rawURL) else {
+            resetMediaServerState()
+            Task { await ThumbnailService.shared.configureMediaServer(baseURL: rawURL, nasRootPath: nasRoot, enabled: false) }
+            return
+        }
+        Task { await ThumbnailService.shared.configureMediaServer(baseURL: rawURL, nasRootPath: nasRoot, enabled: false) }
+        Task { @MainActor in
+            guard let health = await UnraidMediaServerClient.checkHealth(baseURL: baseURL), health.ok else {
+                guard gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+                self.mediaServerReachable = false
+                self.showStartupWarmBanner = false
+                await ThumbnailService.shared.configureMediaServer(baseURL: rawURL, nasRootPath: nasRoot, enabled: false)
+                if !allowLaunchAutoWarm {
+                    self.showToast("Could not reach preview server at \(rawURL).")
+                }
+                return
+            }
+            guard gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+            self.mediaServerReachable = true
+            self.mediaServerCachedCount = health.cachedCount
+            self.mediaServerCacheBytes = health.cacheBytes
+            await ThumbnailService.shared.configureMediaServer(baseURL: rawURL, nasRootPath: nasRoot, enabled: true)
+
+            let hasNasItems = self.allItems.contains { $0.nasBackupPath != nil }
+            if let active = health.activeJob, active.isRunning {
+                self.mediaServerWarmStatus = active
+                self.showStartupWarmBanner = false
+                self.pollWarmStatus(baseURL: baseURL, rawURL: rawURL, gen: gen)
+            } else {
+                // Reconcile any stale running status on reconnect
+                self.warmPollTask?.cancel()
+                self.warmPollTask = nil
+                self.mediaServerWarmStatus = health.activeJob
+                if allowLaunchAutoWarm && self.thresholds.autoWarmOnLaunch && hasNasItems {
+                    self.showStartupWarmBanner = false
+                    self.startServerWarm()
+                } else if showBannerIfIdle && hasNasItems {
+                    self.showStartupWarmBanner = true
+                } else if !allowLaunchAutoWarm {
+                    self.showToast("Connected · \(health.cachedCount) cached (\(ByteFmt.compact(health.cacheBytes)) on SSD).")
+                }
+            }
+            self.hydrateVisibleProvenanceFromServer()
+        }
+    }
+
+    public func dismissStartupWarmBanner() {
+        showStartupWarmBanner = false
+    }
+
+    public func startServerWarm() {
+        guard !isStartingServerWarm, mediaServerWarmStatus?.isRunning != true else { return }
+        showStartupWarmBanner = false
+        if demoMode {
+            mediaServerReachable = true
+            mediaServerWarmStatus = MediaServerWarmStatus(jobId: "demo", status: "running", total: 44573, processed: 18420, cachedHits: 14100, generated: 4320, failed: 0, cacheBytes: 1_420_000_000, ratePerSec: 18.4)
+            return
+        }
+        let rawURL = thresholds.mediaServerURL
+        let gen = serverGeneration
+        guard let baseURL = UnraidMediaServerClient.normalizedBaseURL(rawURL) else {
+            showToast("Set a valid Unraid Preview Server URL first.")
+            return
+        }
+        let paths = UnraidMediaServerClient.prioritizedWarmPaths(items: allItems, nasRootPath: thresholds.nasPhotosPath)
+        guard !paths.isEmpty else {
+            showToast("No NAS-matched items to warm yet.")
+            return
+        }
+        isStartingServerWarm = true
+        Task { @MainActor in
+            let st = await UnraidMediaServerClient.startWarm(baseURL: baseURL, relativePaths: paths, maxSide: 640)
+            guard gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+            self.isStartingServerWarm = false
+            guard let st else {
+                self.showToast("Could not reach Unraid Preview Server.")
+                return
+            }
+            self.mediaServerReachable = true
+            self.mediaServerWarmStatus = st
+            self.showToast("Warming \(st.total) preview(s) & provenance on Unraid SSD.")
+            self.pollWarmStatus(baseURL: baseURL, rawURL: rawURL, gen: gen)
+        }
+    }
+
+    public func cancelServerWarm() {
+        if demoMode {
+            mediaServerWarmStatus = nil
+            return
+        }
+        let rawURL = thresholds.mediaServerURL
+        let gen = serverGeneration
+        guard let baseURL = UnraidMediaServerClient.normalizedBaseURL(rawURL) else { return }
+        Task { @MainActor in
+            guard let st = await UnraidMediaServerClient.cancelWarm(baseURL: baseURL) else {
+                guard gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+                self.showToast("Could not confirm cancellation — checking server status.")
+                self.pollWarmStatus(baseURL: baseURL, rawURL: rawURL, gen: gen)
+                return
+            }
+            guard gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+            self.mediaServerWarmStatus = st
+            if !st.isRunning {
+                self.warmPollTask?.cancel()
+                self.warmPollTask = nil
+                self.showToast("Stopped server preview warm.")
+            } else {
+                self.pollWarmStatus(baseURL: baseURL, rawURL: rawURL, gen: gen)
+            }
+        }
+    }
+
+    private func pollWarmStatus(baseURL: URL, rawURL: String, gen: Int) {
+        warmPollTask?.cancel()
+        warmPollTask = Task { @MainActor [weak self] in
+            var tick = 0
+            var failures = 0
+            let nasRoot = self?.thresholds.nasPhotosPath ?? "/Volumes/Media/Photos"
+            while let self, !Task.isCancelled, gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL {
+                let delaySec = failures == 0 ? 1.5 : Double(min(6, failures * 2))
+                try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
+                guard !Task.isCancelled, gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+                guard let st = await UnraidMediaServerClient.fetchWarmStatus(baseURL: baseURL) else {
+                    failures += 1
+                    if failures >= 3 {
+                        self.mediaServerReachable = false
+                        await ThumbnailService.shared.configureMediaServer(baseURL: rawURL, nasRootPath: nasRoot, enabled: false)
+                        self.showToast("Lost connection to Unraid Preview Server. Click Test to reconnect.")
+                        return
+                    }
+                    continue
+                }
+                failures = 0
+                self.mediaServerReachable = true
+                self.mediaServerWarmStatus = st
+                self.mediaServerCacheBytes = st.cacheBytes
+                tick += 1
+                if tick % 4 == 0 || !st.isRunning {
+                    if let h = await UnraidMediaServerClient.checkHealth(baseURL: baseURL),
+                       gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL {
+                        self.mediaServerCachedCount = h.cachedCount
+                        self.mediaServerCacheBytes = h.cacheBytes
+                    }
+                    self.hydrateVisibleProvenanceFromServer()
+                }
+                if !st.isRunning {
+                    if st.status == "completed" {
+                        let okCount = st.cachedHits + st.generated
+                        if st.failed > 0 {
+                            self.showToast("Unraid server warmed \(okCount) item(s) (\(st.failed) failed) · \(ByteFmt.compact(st.cacheBytes)) on SSD.")
+                        } else {
+                            self.showToast("Unraid server warmed \(okCount) item(s) (\(ByteFmt.compact(st.cacheBytes)) on SSD).")
+                        }
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    public func hydrateVisibleProvenanceFromServer() {
+        guard !demoMode,
+              mediaServerReachable,
+              let baseURL = UnraidMediaServerClient.normalizedBaseURL(thresholds.mediaServerURL) else {
+            return
+        }
+        let rawURL = thresholds.mediaServerURL
+        let gen = serverGeneration
+        let nasRoot = thresholds.nasPhotosPath
+        let candidates = filteredItems.prefix(64)
+        var relToIds: [String: [String]] = [:]
+        var relPaths: [String] = []
+        for item in candidates where item.provenance == nil && liveProvenance[item.id] == nil {
+            if let rel = UnraidMediaServerClient.relativeNasPath(nasPath: item.nasBackupPath, nasRootPath: nasRoot) {
+                if relToIds[rel] == nil { relPaths.append(rel) }
+                relToIds[rel, default: []].append(item.id)
+            }
+        }
+        guard !relPaths.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            let found = await UnraidMediaServerClient.fetchProvenanceBatch(
+                baseURL: baseURL,
+                relativePaths: relPaths,
+                computeMissing: false
+            )
+            guard let self, gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL, !found.isEmpty else { return }
+            for (rel, prov) in found {
+                for id in (relToIds[rel] ?? []) {
+                    if self.liveProvenance[id] == nil {
+                        self.liveProvenance[id] = prov
+                    }
+                }
+            }
+        }
+    }
+
     public func scheduleInspectSelectedItem() {
         inspectTask?.cancel()
         guard !demoMode,
@@ -503,6 +763,7 @@ public final class AppViewModel: ObservableObject {
         let nasBackupPath = item.nasBackupPath
         let nasRootPath = thresholds.nasPhotosPath
         let includeHidden = thresholds.includeHiddenAssets
+        let serverURL = mediaServerReachable ? UnraidMediaServerClient.normalizedBaseURL(thresholds.mediaServerURL) : nil
 
         let needProvenance = item.provenance == nil && liveProvenance[itemId] == nil
         let needSiblings = item.relatedVersions.isEmpty && liveSiblings[itemId] == nil && item.category == .largePhotos && creationDate != nil
@@ -515,7 +776,17 @@ public final class AppViewModel: ObservableObject {
 
             var foundProv: ImageProvenance? = nil
             if needProvenance {
-                if let path = nasBackupPath, FileManager.default.fileExists(atPath: path) {
+                if let serverURL,
+                   let rel = UnraidMediaServerClient.relativeNasPath(nasPath: nasBackupPath, nasRootPath: nasRootPath) {
+                    let batch = await UnraidMediaServerClient.fetchProvenanceBatch(
+                        baseURL: serverURL,
+                        relativePaths: [rel],
+                        computeMissing: true
+                    )
+                    foundProv = batch[rel]
+                }
+                if Task.isCancelled { return }
+                if foundProv == nil, let path = nasBackupPath, FileManager.default.fileExists(atPath: path) {
                     foundProv = ImageProvenanceReader.read(from: URL(fileURLWithPath: path), sourceLabel: "NAS")
                 }
                 if Task.isCancelled { return }

@@ -9,7 +9,7 @@ MODE="${1:---smoke-test}"
 
 echo "==> Syncing UnraidIndexer/ to ${UNRAID_HOST}:${REMOTE_DIR}"
 ssh -o BatchMode=yes "$UNRAID_HOST" "mkdir -p '${REMOTE_DIR}' '${OUTPUT_DIR}'"
-tar -C "$REPO_ROOT/UnraidIndexer" -czf - Dockerfile docker-compose.yml indexer.py test_indexer.py \
+tar -C "$REPO_ROOT/UnraidIndexer" -czf - Dockerfile docker-compose.yml indexer.py test_indexer.py media_server.py test_media_server.py \
   | ssh -o BatchMode=yes "$UNRAID_HOST" "tar -C '${REMOTE_DIR}' -xzf -"
 
 echo "==> Building photosweep-a4000-indexer:latest on Unraid"

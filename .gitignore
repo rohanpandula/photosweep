@@ -5,3 +5,5 @@ build/
 *.log
 DerivedData/
 .impeccable/
+__pycache__/
+*.pyc

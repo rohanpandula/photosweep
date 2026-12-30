@@ -30,6 +30,9 @@ struct PhotoSweepGUIApp: App {
         let server = StreamDeckServer(vm: model)
         self.streamDeckServer = server
         server.start()
+        Task { @MainActor in
+            model.checkMediaServerOnLaunch()
+        }
     }
 
     var body: some Scene {
