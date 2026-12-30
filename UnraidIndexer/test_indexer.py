@@ -205,6 +205,94 @@ class IndexerTests(unittest.TestCase):
         self.assertEqual(len(near_map), 130)
         self.assertEqual(len(set(near_map.values())), 1)
 
+    def test_default_progress_path_and_completed_sidecar(self):
+        self.assertEqual(
+            indexer._default_progress_path(Path("/cache/cache.sqlite")),
+            Path("/cache/progress.json"),
+        )
+        self.assertEqual(
+            indexer._default_progress_path(Path("/cache/smoke_cache.sqlite")),
+            Path("/cache/smoke_cache.progress.json"),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "photos"
+            root.mkdir()
+            db = Path(tmp) / "cache.sqlite"
+            out = Path(tmp) / "unraid_index.json"
+            prog = Path(tmp) / "progress.json"
+
+            for i in range(4):
+                self._make_sharp_image(root / f"img_{i}.jpg", offset=i * 5)
+            (root / "dup_a.mov").write_bytes(b"SAMEVID" * 500)
+            (root / "dup_b.mov").write_bytes(b"SAMEVID" * 500)
+
+            res = indexer.run_indexer(
+                photos_dir=root,
+                cache_db=db,
+                output_json=out,
+                force_cpu=True,
+                batch_size=3,
+                checkpoint_every=3,
+            )
+            self.assertEqual(res["totalFiles"], 6)
+            self.assertTrue(prog.is_file())
+            p = json.loads(prog.read_text(encoding="utf-8"))
+            self.assertEqual(p["status"], "completed")
+            self.assertEqual(p["totalFiles"], 6)
+            self.assertEqual(p["completedFiles"], 6)
+            self.assertEqual(p["processedInRun"], 6)
+            self.assertEqual(p["exactDupGroups"], 1)
+            self.assertEqual(p["etaSeconds"], 0.0)
+            self.assertEqual(p["failedCount"], 0)
+            self.assertIsNone(p["error"])
+
+    def test_failed_read_reports_partial_status_and_retains_total(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "photos"
+            root.mkdir()
+            db = Path(tmp) / "cache.sqlite"
+            out = Path(tmp) / "unraid_index.json"
+            prog = Path(tmp) / "progress.json"
+            (root / "bad.mov").write_bytes(b"BAD" * 500)
+
+            with mock.patch.object(indexer, "sha256_file", side_effect=OSError("disk read error")):
+                res = indexer.run_indexer(photos_dir=root, cache_db=db, output_json=out, force_cpu=True)
+            self.assertEqual(res["totalFiles"], 0)
+            p = json.loads(prog.read_text(encoding="utf-8"))
+            self.assertEqual(p["status"], "partial")
+            self.assertEqual(p["totalFiles"], 1)
+            self.assertEqual(p["completedFiles"], 0)
+            self.assertEqual(p["failedCount"], 1)
+            self.assertIsNotNone(p["error"])
+
+    def test_sigterm_during_discovery_pauses_and_preserves_export(self):
+        import signal
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "photos"
+            root.mkdir()
+            db = Path(tmp) / "cache.sqlite"
+            out = Path(tmp) / "unraid_index.json"
+            prog = Path(tmp) / "progress.json"
+            (root / "a.mov").write_bytes(b"AAA" * 500)
+            res1 = indexer.run_indexer(photos_dir=root, cache_db=db, output_json=out, force_cpu=True)
+            self.assertEqual(res1["totalFiles"], 1)
+            before_text = out.read_text(encoding="utf-8")
+            before_mtime = out.stat().st_mtime_ns
+
+            real_walk = indexer.os.walk
+            def sigterm_walk(*args, **kwargs):
+                signal.raise_signal(signal.SIGTERM)
+                return real_walk(*args, **kwargs)
+
+            with mock.patch.object(indexer.os, "walk", side_effect=sigterm_walk):
+                res2 = indexer.run_indexer(photos_dir=root, cache_db=db, output_json=out, force_cpu=True)
+            self.assertTrue(res2.get("paused"))
+            self.assertEqual(out.read_text(encoding="utf-8"), before_text)
+            self.assertEqual(out.stat().st_mtime_ns, before_mtime)
+            p = json.loads(prog.read_text(encoding="utf-8"))
+            self.assertEqual(p["status"], "paused")
+
 
 if __name__ == "__main__":
     unittest.main()

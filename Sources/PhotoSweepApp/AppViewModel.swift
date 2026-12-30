@@ -124,6 +124,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var mediaServerCachedCount: Int = 0
     @Published public var mediaServerCacheBytes: Int64 = 0
     @Published public var mediaServerWarmStatus: MediaServerWarmStatus? = nil
+    @Published public var indexerStatus: MediaServerIndexerStatus? = nil
     @Published public var showStartupWarmBanner: Bool = false
     @Published public var isStartingServerWarm: Bool = false
 
@@ -176,6 +177,9 @@ public final class AppViewModel: ObservableObject {
     private var saveSessionTask: Task<Void, Never>?
     private var inspectTask: Task<Void, Never>?
     private var warmPollTask: Task<Void, Never>?
+    private var indexerPollTask: Task<Void, Never>?
+    private var lastObservedIndexerStatus: String? = nil
+    private var lastObservedIndexGeneratedAt: String? = nil
     private var serverGeneration: Int = 0
 
     // Revision-cached derived collections so 68k+ libraries & Stream Deck dials stay fast
@@ -526,10 +530,15 @@ public final class AppViewModel: ObservableObject {
         serverGeneration += 1
         warmPollTask?.cancel()
         warmPollTask = nil
+        indexerPollTask?.cancel()
+        indexerPollTask = nil
+        lastObservedIndexerStatus = nil
+        lastObservedIndexGeneratedAt = nil
         mediaServerReachable = false
         mediaServerCachedCount = 0
         mediaServerCacheBytes = 0
         mediaServerWarmStatus = nil
+        indexerStatus = nil
         showStartupWarmBanner = false
         isStartingServerWarm = false
     }
@@ -574,7 +583,13 @@ public final class AppViewModel: ObservableObject {
             self.mediaServerReachable = true
             self.mediaServerCachedCount = health.cachedCount
             self.mediaServerCacheBytes = health.cacheBytes
+            if let idx = health.indexerStatus {
+                self.indexerStatus = idx
+                self.lastObservedIndexerStatus = idx.status
+                self.lastObservedIndexGeneratedAt = idx.indexGeneratedAt
+            }
             await ThumbnailService.shared.configureMediaServer(baseURL: rawURL, nasRootPath: nasRoot, enabled: true)
+            self.pollIndexerStatus(baseURL: baseURL, rawURL: rawURL, gen: gen)
 
             let hasNasItems = self.allItems.contains { $0.nasBackupPath != nil }
             if let active = health.activeJob, active.isRunning {
@@ -708,6 +723,72 @@ public final class AppViewModel: ObservableObject {
                         }
                     }
                     return
+                }
+            }
+        }
+    }
+
+    private func pollIndexerStatus(baseURL: URL, rawURL: String, gen: Int) {
+        indexerPollTask?.cancel()
+        indexerPollTask = Task { @MainActor [weak self] in
+            var failures = 0
+            var fetchImmediately = (self?.indexerStatus == nil)
+            while let self, !Task.isCancelled, gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL {
+                if !fetchImmediately {
+                    let delaySec: Double = failures > 0
+                        ? min(30.0, 3.0 * pow(2.0, Double(min(4, failures - 1))))
+                        : ((self.indexerStatus?.isActive == true) ? 3.0 : 15.0)
+                    try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
+                }
+                fetchImmediately = false
+                guard !Task.isCancelled, gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+                guard let st = await UnraidMediaServerClient.fetchIndexerStatus(baseURL: baseURL) else {
+                    guard !Task.isCancelled, gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+                    failures += 1
+                    if failures >= 3, let cur = self.indexerStatus, cur.available, cur.status != "disconnected" {
+                        self.indexerStatus = MediaServerIndexerStatus(
+                            available: true,
+                            status: "disconnected",
+                            totalFiles: cur.totalFiles,
+                            cachedAtStart: cur.cachedAtStart,
+                            todoTotal: cur.todoTotal,
+                            processedInRun: cur.processedInRun,
+                            completedFiles: cur.completedFiles,
+                            failedCount: cur.failedCount,
+                            ratePerSec: 0,
+                            etaSeconds: nil,
+                            deviceMode: cur.deviceMode,
+                            gpuName: cur.gpuName,
+                            updatedAt: cur.updatedAt,
+                            exactDupGroups: cur.exactDupGroups,
+                            nearDupGroups: cur.nearDupGroups,
+                            indexTotalFiles: cur.indexTotalFiles,
+                            indexGeneratedAt: cur.indexGeneratedAt,
+                            indexBytes: cur.indexBytes,
+                            error: "Connection lost — retrying…"
+                        )
+                    }
+                    continue
+                }
+                guard !Task.isCancelled, gen == self.serverGeneration, self.thresholds.mediaServerURL == rawURL else { return }
+                failures = 0
+                let prevStatus = self.lastObservedIndexerStatus
+                let prevGeneratedAt = self.lastObservedIndexGeneratedAt
+                self.lastObservedIndexerStatus = st.status
+                if let genAt = st.indexGeneratedAt {
+                    self.lastObservedIndexGeneratedAt = genAt
+                }
+                self.indexerStatus = st
+
+                let wasActive = prevStatus == "scanning" || prevStatus == "running" || prevStatus == "exporting" || prevStatus == "stalled" || prevStatus == "disconnected"
+                let exportUpdated = (st.indexGeneratedAt != nil && st.indexGeneratedAt != prevGeneratedAt && prevGeneratedAt != nil)
+                if (wasActive && (st.status == "completed" || st.status == "partial")) || exportUpdated {
+                    self.refreshNASAvailability()
+                    if st.status == "completed" {
+                        self.showToast("A4000 Index complete — \(st.totalFiles.formatted()) files indexed.")
+                    } else if st.status == "partial" {
+                        self.showToast("Index finished with \(st.failedCount) failed file(s) — rerun to retry.")
+                    }
                 }
             }
         }

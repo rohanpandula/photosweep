@@ -151,6 +151,107 @@ class MediaServerTests(unittest.TestCase):
         self.assertIsNotNone(prov)
         self.assertEqual(prov["bitDepth"], 16)
 
+    def test_indexer_status_endpoint_and_health_inclusion(self) -> None:
+        # 1. Idle when neither progress.json nor output JSON are configured/present
+        with urllib.request.urlopen(self._url("/indexer/status")) as resp:
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            idle = json.loads(resp.read().decode("utf-8"))
+        self.assertFalse(idle["available"])
+        self.assertEqual(idle["status"], "idle")
+
+        with urllib.request.urlopen(self._url("/health")) as resp:
+            h = json.loads(resp.read().decode("utf-8"))
+        self.assertIn("indexerStatus", h)
+        self.assertEqual(h["indexerStatus"]["status"], "idle")
+
+        # 2. Configure progress + output paths
+        prog_path = self.root / "progress.json"
+        out_path = self.root / "unraid_index.json"
+        self.store.indexer_progress_path = prog_path
+        self.store.indexer_output_path = out_path
+
+        # Fallback to output JSON header metadata when progress.json does not exist
+        out_payload = {
+            "version": 2,
+            "generatedAt": "2026-12-30T17:00:00Z",
+            "gpuName": "NVIDIA RTX A4000",
+            "deviceMode": "cuda:NVIDIA RTX A4000",
+            "totalFiles": 230711,
+            "exactDupGroups": 148,
+            "nearDupGroups": 412,
+            "files": [{"relPath": "a.jpg"}],
+        }
+        out_path.write_text(json.dumps(out_payload, separators=(",", ":")), encoding="utf-8")
+        with urllib.request.urlopen(self._url("/indexer/status")) as resp:
+            fallback = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(fallback["available"])
+        self.assertEqual(fallback["status"], "completed")
+        self.assertEqual(fallback["totalFiles"], 230711)
+        self.assertEqual(fallback["exactDupGroups"], 148)
+        self.assertEqual(fallback["nearDupGroups"], 412)
+        self.assertEqual(fallback["indexTotalFiles"], 230711)
+
+        # Active running state from progress.json
+        prog_path.write_text(
+            json.dumps({
+                "status": "running",
+                "totalFiles": 230711,
+                "cachedAtStart": 35000,
+                "todoTotal": 195711,
+                "processedInRun": 2420,
+                "completedFiles": 37420,
+                "ratePerSec": 7.8,
+                "etaSeconds": 24780.0,
+                "deviceMode": "cuda:NVIDIA RTX A4000",
+                "gpuName": "NVIDIA RTX A4000",
+                "updatedAt": time.time(),
+            }),
+            encoding="utf-8",
+        )
+        with urllib.request.urlopen(self._url("/indexer/status")) as resp:
+            running = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(running["available"])
+        self.assertEqual(running["status"], "running")
+        self.assertEqual(running["completedFiles"], 37420)
+        self.assertEqual(running["indexTotalFiles"], 230711)
+
+        # Stale active progress downgrades to "stalled"
+        prog_path.write_text(
+            json.dumps({
+                "status": "running",
+                "totalFiles": 230711,
+                "completedFiles": 37420,
+                "updatedAt": time.time() - 300.0,
+            }),
+            encoding="utf-8",
+        )
+        with urllib.request.urlopen(self._url("/indexer/status")) as resp:
+            stalled = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(stalled["status"], "stalled")
+
+        # Completed progress with missing exported JSON downgrades to error
+        out_path.unlink()
+        prog_path.write_text(
+            json.dumps({
+                "status": "completed",
+                "totalFiles": 230711,
+                "completedFiles": 230711,
+                "updatedAt": time.time(),
+            }),
+            encoding="utf-8",
+        )
+        with urllib.request.urlopen(self._url("/indexer/status")) as resp:
+            missing_export = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(missing_export["status"], "error")
+        self.assertIn("missing", missing_export["error"])
+
+        # Malformed sidecar must not break /health
+        prog_path.write_text(json.dumps({"status": "running", "totalFiles": "N/A", "updatedAt": "bad"}), encoding="utf-8")
+        with urllib.request.urlopen(self._url("/health")) as resp:
+            h2 = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(h2["ok"])
+        self.assertEqual(h2["indexerStatus"]["totalFiles"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

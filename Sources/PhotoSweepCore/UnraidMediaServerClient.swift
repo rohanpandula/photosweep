@@ -43,17 +43,168 @@ public struct MediaServerWarmStatus: Codable, Hashable, Sendable {
     }
 }
 
+public struct MediaServerIndexerStatus: Codable, Hashable, Sendable {
+    public let available: Bool
+    public let status: String
+    public let totalFiles: Int
+    public let cachedAtStart: Int
+    public let todoTotal: Int
+    public let processedInRun: Int
+    public let completedFiles: Int
+    public let failedCount: Int
+    public let ratePerSec: Double
+    public let etaSeconds: Double?
+    public let deviceMode: String
+    public let gpuName: String
+    public let updatedAt: Double?
+    public let exactDupGroups: Int?
+    public let nearDupGroups: Int?
+    public let indexTotalFiles: Int?
+    public let indexGeneratedAt: String?
+    public let indexBytes: Int64?
+    public let error: String?
+
+    public var isActive: Bool {
+        status == "scanning" || status == "running" || status == "exporting"
+    }
+
+    public var isCompleted: Bool {
+        status == "completed"
+    }
+
+    public var isPartial: Bool {
+        status == "partial"
+    }
+
+    public var isDisconnected: Bool {
+        status == "disconnected"
+    }
+
+    public var isCUDA: Bool {
+        deviceMode.lowercased().hasPrefix("cuda:")
+    }
+
+    public var fraction: Double {
+        guard totalFiles > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(completedFiles) / Double(totalFiles)))
+    }
+
+    public var shortDeviceLabel: String {
+        let modeTrimmed = deviceMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !modeTrimmed.isEmpty && !isCUDA {
+            return "CPU"
+        }
+        let trimmed = gpuName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let cleaned = trimmed.replacingOccurrences(of: "NVIDIA ", with: "")
+            if !cleaned.lowercased().contains("cpu") {
+                return cleaned
+            }
+        }
+        return "Unraid"
+    }
+
+    public var formattedETA: String? {
+        guard let eta = etaSeconds, eta.isFinite, eta > 0 else { return nil }
+        if eta < 60 { return "<1m" }
+        let totalMinutes = Int((eta / 60.0).rounded())
+        if totalMinutes < 60 { return "\(totalMinutes)m" }
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        return "\(hours)h \(minutes)m"
+    }
+
+    public init(
+        available: Bool = false,
+        status: String = "idle",
+        totalFiles: Int = 0,
+        cachedAtStart: Int = 0,
+        todoTotal: Int = 0,
+        processedInRun: Int = 0,
+        completedFiles: Int = 0,
+        failedCount: Int = 0,
+        ratePerSec: Double = 0,
+        etaSeconds: Double? = nil,
+        deviceMode: String = "",
+        gpuName: String = "",
+        updatedAt: Double? = nil,
+        exactDupGroups: Int? = nil,
+        nearDupGroups: Int? = nil,
+        indexTotalFiles: Int? = nil,
+        indexGeneratedAt: String? = nil,
+        indexBytes: Int64? = nil,
+        error: String? = nil
+    ) {
+        self.available = available
+        self.status = status
+        self.totalFiles = totalFiles
+        self.cachedAtStart = cachedAtStart
+        self.todoTotal = todoTotal
+        self.processedInRun = processedInRun
+        self.completedFiles = completedFiles
+        self.failedCount = failedCount
+        self.ratePerSec = ratePerSec
+        self.etaSeconds = etaSeconds
+        self.deviceMode = deviceMode
+        self.gpuName = gpuName
+        self.updatedAt = updatedAt
+        self.exactDupGroups = exactDupGroups
+        self.nearDupGroups = nearDupGroups
+        self.indexTotalFiles = indexTotalFiles
+        self.indexGeneratedAt = indexGeneratedAt
+        self.indexBytes = indexBytes
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case available, status, totalFiles, cachedAtStart, todoTotal, processedInRun, completedFiles, failedCount
+        case ratePerSec, etaSeconds, deviceMode, gpuName, updatedAt
+        case exactDupGroups, nearDupGroups, indexTotalFiles, indexGeneratedAt, indexBytes, error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+        self.totalFiles = try c.decodeIfPresent(Int.self, forKey: .totalFiles) ?? 0
+        self.cachedAtStart = try c.decodeIfPresent(Int.self, forKey: .cachedAtStart) ?? 0
+        self.todoTotal = try c.decodeIfPresent(Int.self, forKey: .todoTotal) ?? 0
+        self.processedInRun = try c.decodeIfPresent(Int.self, forKey: .processedInRun) ?? 0
+        self.completedFiles = try c.decodeIfPresent(Int.self, forKey: .completedFiles) ?? 0
+        self.failedCount = try c.decodeIfPresent(Int.self, forKey: .failedCount) ?? 0
+        self.ratePerSec = try c.decodeIfPresent(Double.self, forKey: .ratePerSec) ?? 0
+        self.etaSeconds = try c.decodeIfPresent(Double.self, forKey: .etaSeconds)
+        self.deviceMode = try c.decodeIfPresent(String.self, forKey: .deviceMode) ?? ""
+        self.gpuName = try c.decodeIfPresent(String.self, forKey: .gpuName) ?? ""
+        self.updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt)
+        self.exactDupGroups = try c.decodeIfPresent(Int.self, forKey: .exactDupGroups)
+        self.nearDupGroups = try c.decodeIfPresent(Int.self, forKey: .nearDupGroups)
+        self.indexTotalFiles = try c.decodeIfPresent(Int.self, forKey: .indexTotalFiles)
+        self.indexGeneratedAt = try c.decodeIfPresent(String.self, forKey: .indexGeneratedAt)
+        self.indexBytes = try c.decodeIfPresent(Int64.self, forKey: .indexBytes)
+        self.error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
 public struct MediaServerHealth: Codable, Hashable, Sendable {
     public let ok: Bool
     public let cachedCount: Int
     public let cacheBytes: Int64
     public let activeJob: MediaServerWarmStatus?
+    public let indexerStatus: MediaServerIndexerStatus?
 
-    public init(ok: Bool, cachedCount: Int = 0, cacheBytes: Int64 = 0, activeJob: MediaServerWarmStatus? = nil) {
+    public init(
+        ok: Bool,
+        cachedCount: Int = 0,
+        cacheBytes: Int64 = 0,
+        activeJob: MediaServerWarmStatus? = nil,
+        indexerStatus: MediaServerIndexerStatus? = nil
+    ) {
         self.ok = ok
         self.cachedCount = cachedCount
         self.cacheBytes = cacheBytes
         self.activeJob = activeJob
+        self.indexerStatus = indexerStatus
     }
 }
 
@@ -251,6 +402,17 @@ public enum UnraidMediaServerClient {
             return nil
         }
         return try? JSONDecoder().decode(MediaServerWarmStatus.self, from: data)
+    }
+
+    public static func fetchIndexerStatus(baseURL: URL) async -> MediaServerIndexerStatus? {
+        guard let url = makeQueryURL(baseURL: baseURL, path: "/indexer/status") else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.0)
+        req.httpMethod = "GET"
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+            return nil
+        }
+        return try? JSONDecoder().decode(MediaServerIndexerStatus.self, from: data)
     }
 
     public static func cancelWarm(baseURL: URL) async -> MediaServerWarmStatus? {

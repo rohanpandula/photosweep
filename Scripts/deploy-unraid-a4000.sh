@@ -61,6 +61,7 @@ elif [ "$MODE" = "--start-full" ]; then
     --photos-dir /photos \
     --cache-db /cache/cache.sqlite \
     --output-json /output/unraid_index.json \
+    --progress-json /cache/progress.json \
     --gpu-budget-mb 450 \
     --checkpoint-every 500 \
     --io-workers 6"

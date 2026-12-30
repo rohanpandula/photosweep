@@ -298,6 +298,12 @@ struct SidebarView: View {
                 .padding(12)
             }
 
+            if let idx = vm.indexerStatus,
+               idx.available && (idx.isActive || ((idx.isCompleted || idx.isPartial) && idx.totalFiles > 0) || idx.status == "stalled" || idx.status == "paused" || idx.status == "disconnected" || idx.status == "error") {
+                Divider().overlay(Darkroom.border)
+                indexerTrackerBar(idx)
+            }
+
             Divider().overlay(Darkroom.border)
 
             // Footer: Receipts & Demo Tag
@@ -356,6 +362,161 @@ struct SidebarView: View {
             .padding(.vertical, 10)
         }
         .background(Darkroom.sidebar)
+    }
+
+    private func indexerTrackerBar(_ idx: MediaServerIndexerStatus) -> some View {
+        let dotColor: Color = {
+            switch idx.status {
+            case "completed": return Darkroom.keep
+            case "error": return Darkroom.delete
+            case "partial", "stalled", "paused", "disconnected": return Darkroom.warning
+            default: return idx.isCUDA ? Darkroom.nas : Darkroom.warning
+            }
+        }()
+
+        let title: String = {
+            switch idx.status {
+            case "scanning": return "\(idx.shortDeviceLabel) Scanning"
+            case "running": return "\(idx.shortDeviceLabel) Index"
+            case "exporting": return "\(idx.shortDeviceLabel) Exporting"
+            case "completed": return "\(idx.shortDeviceLabel) Indexed"
+            case "partial": return "\(idx.shortDeviceLabel) Partial"
+            case "stalled": return "Indexer Stalled"
+            case "paused": return "Indexer Paused"
+            case "disconnected": return "Indexer Offline"
+            case "error": return "Indexer Error"
+            default: return "\(idx.shortDeviceLabel) Index"
+            }
+        }()
+
+        let rightBadge: String = {
+            if idx.status == "scanning" { return "…" }
+            if idx.status == "completed" { return "100%" }
+            if idx.totalFiles > 0 {
+                return String(format: "%.1f%%", idx.fraction * 100.0)
+            }
+            return "—"
+        }()
+
+        let leftDetail: String = {
+            switch idx.status {
+            case "scanning":
+                return "\(idx.totalFiles.formatted()) found"
+            case "exporting", "completed":
+                return "\(idx.totalFiles.formatted()) files"
+            default:
+                return "\(idx.completedFiles.formatted()) / \(idx.totalFiles.formatted())"
+            }
+        }()
+
+        let rightDetail: String = {
+            switch idx.status {
+            case "scanning":
+                return "Walking NAS…"
+            case "exporting":
+                return "Writing JSON…"
+            case "running":
+                let rateText = idx.ratePerSec > 0 ? String(format: "%.1f/s", idx.ratePerSec) : nil
+                if let rate = rateText, let eta = idx.formattedETA {
+                    return "\(rate) · \(eta)"
+                }
+                return etaOrFallback(idx.formattedETA, rateText)
+            case "completed":
+                if let exact = idx.exactDupGroups, let near = idx.nearDupGroups {
+                    return "\(exact) dup · \(near) near"
+                }
+                return "Index ready"
+            case "partial":
+                return idx.failedCount > 0 ? "\(idx.failedCount) failed" : "Partial"
+            case "stalled":
+                return "No heartbeat"
+            case "paused":
+                return "Checkpointed"
+            case "disconnected":
+                return "Reconnecting…"
+            case "error":
+                return "Check logs"
+            default:
+                return ""
+            }
+        }()
+
+        var helpLines: [String] = [title]
+        if !idx.deviceMode.isEmpty { helpLines.append("Device: \(idx.deviceMode)") }
+        if idx.totalFiles > 0 {
+            helpLines.append("Progress: \(idx.completedFiles.formatted()) / \(idx.totalFiles.formatted()) files")
+        }
+        if idx.failedCount > 0 {
+            helpLines.append("Failed reads: \(idx.failedCount.formatted())")
+        }
+        if idx.ratePerSec > 0 {
+            helpLines.append(String(format: "Throughput: %.2f files/s", idx.ratePerSec))
+        }
+        if let eta = idx.formattedETA { helpLines.append("ETA: \(eta)") }
+        if let exact = idx.exactDupGroups, let near = idx.nearDupGroups {
+            helpLines.append("Duplicates: \(exact) exact, \(near) near")
+        }
+        if let genAt = idx.indexGeneratedAt { helpLines.append("Last export: \(genAt)") }
+        if let err = idx.error, !err.isEmpty { helpLines.append("Error: \(err)") }
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Darkroom.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(rightBadge)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(dotColor)
+                    .fixedSize()
+            }
+
+            if idx.status == "scanning" {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .controlSize(.mini)
+                    .tint(dotColor)
+            } else {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Darkroom.elevated)
+                        Capsule()
+                            .fill(dotColor)
+                            .frame(width: max(idx.fraction > 0 ? 4 : 0, geo.size.width * idx.fraction))
+                    }
+                }
+                .frame(height: 4.5)
+            }
+
+            HStack(spacing: 4) {
+                Text(leftDetail)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                Text(rightDetail)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .font(.system(size: 9.5).monospacedDigit())
+            .foregroundStyle(Darkroom.textTertiary)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.card))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Darkroom.border, lineWidth: 0.75))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .help(helpLines.joined(separator: "\n"))
+    }
+
+    private func etaOrFallback(_ eta: String?, _ rate: String?) -> String {
+        if let eta { return "ETA \(eta)" }
+        if let rate { return rate }
+        return "Starting…"
     }
 
     private func sectionHeader(_ text: String) -> some View {

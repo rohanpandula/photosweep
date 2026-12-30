@@ -21,13 +21,14 @@ import io
 import json
 import math
 import os
+import signal
 import sqlite3
 import sys
 import threading
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -364,23 +365,51 @@ def cluster_duplicates(rows: list[tuple[Any, ...]]) -> tuple[dict[str, str], dic
 
 def write_atomic_json(output_path: Path, payload: dict[str, Any]) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = output_path.parent / f".{output_path.name}.{os.getpid()}.tmp"
+    tmp = output_path.parent / f".{output_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(payload, f, separators=(",", ":"), allow_nan=False)
     os.replace(tmp, output_path)
 
 
-def discover_files(root: Path, limit: int | None) -> tuple[list[tuple[str, Path, int, int, bool]], bool]:
+def _default_progress_path(cache_db: Path) -> Path:
+    if cache_db.name == "cache.sqlite":
+        return cache_db.parent / "progress.json"
+    return cache_db.with_suffix(".progress.json")
+
+
+def _write_progress_safe(progress_path: Path | None, payload: dict[str, Any]) -> None:
+    if progress_path is None:
+        return
+    try:
+        write_atomic_json(progress_path, payload)
+    except OSError:
+        pass
+
+
+def discover_files(
+    root: Path,
+    limit: int | None,
+    on_progress: Callable[[int], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> tuple[list[tuple[str, Path, int, int, bool]], bool, bool]:
     found: list[tuple[str, Path, int, int, bool]] = []
     had_errors = False
+    stopped = False
+    last_report = time.time()
 
     def _on_walk_err(_err: OSError) -> None:
         nonlocal had_errors
         had_errors = True
 
     for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_err):
+        if should_stop is not None and should_stop():
+            stopped = True
+            break
         dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d != "@eaDir")
         for fn in sorted(filenames):
+            if should_stop is not None and should_stop():
+                stopped = True
+                break
             if fn.startswith("."):
                 continue
             p = Path(dirpath) / fn
@@ -398,9 +427,16 @@ def discover_files(root: Path, limit: int | None) -> tuple[list[tuple[str, Path,
                 continue
             rel = str(p.relative_to(root))
             found.append((rel, p, int(st.st_size), int(st.st_mtime_ns), ext in VIDEO_EXTS))
+            if on_progress is not None and len(found) % 2000 == 0:
+                now = time.time()
+                if (now - last_report) >= 1.5:
+                    on_progress(len(found))
+                    last_report = now
             if limit and len(found) >= limit:
-                return found, had_errors
-    return found, had_errors
+                return found, had_errors, False
+        if stopped:
+            break
+    return found, had_errors, stopped
 
 
 def export_snapshot(conn: sqlite3.Connection, output_json: Path, gpu_name: str, device_mode: str) -> dict[str, Any]:
@@ -453,168 +489,325 @@ def run_indexer(
     gpu_budget_mb: int = 450,
     force_cpu: bool = False,
     allow_empty_prune: bool = False,
+    progress_json: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.time()
+    prog_path = progress_json if progress_json is not None else _default_progress_path(cache_db)
     use_cuda, gpu_name, lap_k, sx_k, sy_k = init_cuda(force_cpu=force_cpu, gpu_budget_mb=gpu_budget_mb)
     device_mode = f"cuda:{gpu_name}" if use_cuda else "cpu"
 
-    conn = init_db(cache_db)
-    existing: dict[str, tuple[int, int, int]] = {}
-    for rel_path, b, mt, sv in conn.execute("SELECT rel_path, bytes, mtime_ns, schema_version FROM files"):
-        existing[rel_path] = (int(b), int(mt), int(sv))
+    total_files = 0
+    cached_at_start = 0
+    todo_total = 0
+    processed = 0
+    failed_count = 0
+    cur_mode = device_mode
+    stop_requested = False
+    prev_sigterm = None
+    is_main_thread = threading.current_thread() is threading.main_thread()
 
-    print(f"[scan] Walking {photos_dir} (limit={limit or 'all'})…", flush=True)
-    discovered, had_walk_errors = discover_files(photos_dir, limit=limit)
+    progress_lock = threading.Lock()
+    last_progress_payload: dict[str, Any] | None = None
+    heartbeat_stop = threading.Event()
+    heartbeat_interval = 15.0
 
-    if limit is None and not had_walk_errors and photos_dir.is_dir():
-        if len(discovered) == 0 and len(existing) > 0 and not allow_empty_prune:
-            conn.close()
-            raise RuntimeError(
-                f"Source {photos_dir} yielded 0 media files while cache has {len(existing)} rows; "
-                "refusing to prune/overwrite (pass --allow-empty-prune if intentional)."
-            )
-        discovered_paths = {item[0] for item in discovered}
-        stale = [(rp,) for rp in existing.keys() if rp not in discovered_paths]
-        if stale:
-            conn.executemany("DELETE FROM files WHERE rel_path = ?", stale)
-            conn.commit()
-            for (rp,) in stale:
-                existing.pop(rp, None)
-            print(f"[prune] Removed {len(stale)} deleted/renamed path(s) from cache.", flush=True)
+    def emit_progress(
+        status: str,
+        *,
+        rate_per_sec: float = 0.0,
+        eta_seconds: float | None = None,
+        exact_dup_groups: int | None = None,
+        near_dup_groups: int | None = None,
+        error: str | None = None,
+        total_override: int | None = None,
+        completed_override: int | None = None,
+        mode_override: str | None = None,
+    ) -> None:
+        nonlocal last_progress_payload
+        tot = total_files if total_override is None else total_override
+        comp = (cached_at_start + processed) if completed_override is None else completed_override
+        payload_out = {
+            "status": status,
+            "totalFiles": int(tot),
+            "cachedAtStart": int(cached_at_start),
+            "todoTotal": int(todo_total),
+            "processedInRun": int(processed),
+            "completedFiles": int(comp),
+            "failedCount": int(failed_count),
+            "ratePerSec": round(float(rate_per_sec), 2),
+            "etaSeconds": None if eta_seconds is None else round(float(eta_seconds), 1),
+            "deviceMode": mode_override if mode_override is not None else cur_mode,
+            "gpuName": gpu_name,
+            "startedAt": t0,
+            "updatedAt": time.time(),
+            "exactDupGroups": exact_dup_groups,
+            "nearDupGroups": near_dup_groups,
+            "error": error,
+        }
+        with progress_lock:
+            last_progress_payload = dict(payload_out)
+        _write_progress_safe(prog_path, payload_out)
 
-    todo = [item for item in discovered if existing.get(item[0]) != (item[2], item[3], SCHEMA_VERSION)]
-    print(f"[scan] Found {len(discovered)} files ({len(discovered) - len(todo)} cached, {len(todo)} to process).", flush=True)
+    def _heartbeat_loop() -> None:
+        while not heartbeat_stop.wait(heartbeat_interval):
+            with progress_lock:
+                snap = dict(last_progress_payload) if last_progress_payload is not None else None
+            if snap is None:
+                continue
+            if snap.get("status") not in ("scanning", "running", "exporting"):
+                continue
+            now_ts = time.time()
+            if (now_ts - float(snap.get("updatedAt") or 0.0)) < heartbeat_interval:
+                continue
+            snap["updatedAt"] = now_ts
+            with progress_lock:
+                if last_progress_payload is not None and last_progress_payload.get("status") in ("scanning", "running", "exporting"):
+                    last_progress_payload["updatedAt"] = now_ts
+                else:
+                    continue
+            _write_progress_safe(prog_path, snap)
 
-    def process_decode_and_hash(entry: tuple[str, Path, int, int, bool]) -> tuple[Any, np.ndarray | None]:
-        rel, path, fbytes, mtime_ns, is_video = entry
-        try:
-            sha = sha256_file(path)
-        except OSError:
-            return ("FAILED", rel), None
-        if is_video:
+    heartbeat_thread = threading.Thread(target=_heartbeat_loop, name="indexer-heartbeat", daemon=True)
+    if prog_path is not None:
+        heartbeat_thread.start()
+
+    def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+
+    if is_main_thread:
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = init_db(cache_db)
+        existing: dict[str, tuple[int, int, int]] = {}
+        for rel_path, b, mt, sv in conn.execute("SELECT rel_path, bytes, mtime_ns, schema_version FROM files"):
+            existing[rel_path] = (int(b), int(mt), int(sv))
+
+        print(f"[scan] Walking {photos_dir} (limit={limit or 'all'})…", flush=True)
+        emit_progress("scanning", total_override=0, completed_override=0)
+        discovered, had_walk_errors, stopped_in_walk = discover_files(
+            photos_dir,
+            limit=limit,
+            on_progress=lambda count: emit_progress("scanning", total_override=count, completed_override=0),
+            should_stop=lambda: stop_requested,
+        )
+
+        if stopped_in_walk or stop_requested:
+            emit_progress("paused", total_override=len(discovered), completed_override=0)
+            print("[paused] Stopped during discovery on SIGTERM; existing export preserved.", flush=True)
+            return {"version": SCHEMA_VERSION, "paused": True, "totalFiles": len(discovered), "completedFiles": 0}
+
+        if limit is None and not had_walk_errors and photos_dir.is_dir():
+            if len(discovered) == 0 and len(existing) > 0 and not allow_empty_prune:
+                raise RuntimeError(
+                    f"Source {photos_dir} yielded 0 media files while cache has {len(existing)} rows; "
+                    "refusing to prune/overwrite (pass --allow-empty-prune if intentional)."
+                )
+            discovered_paths = {item[0] for item in discovered}
+            stale = [(rp,) for rp in existing.keys() if rp not in discovered_paths]
+            if stale:
+                conn.executemany("DELETE FROM files WHERE rel_path = ?", stale)
+                conn.commit()
+                for (rp,) in stale:
+                    existing.pop(rp, None)
+                print(f"[prune] Removed {len(stale)} deleted/renamed path(s) from cache.", flush=True)
+
+        todo = [item for item in discovered if existing.get(item[0]) != (item[2], item[3], SCHEMA_VERSION)]
+        total_files = len(discovered)
+        cached_at_start = len(discovered) - len(todo)
+        todo_total = len(todo)
+        print(f"[scan] Found {total_files} files ({cached_at_start} cached, {todo_total} to process).", flush=True)
+
+        if stop_requested:
+            emit_progress("paused", completed_override=cached_at_start)
+            print("[paused] Stopped before processing on SIGTERM; existing export preserved.", flush=True)
+            return {"version": SCHEMA_VERSION, "paused": True, "totalFiles": total_files, "completedFiles": cached_at_start}
+
+        processing_t0 = time.time()
+        last_progress_write = processing_t0
+        emit_progress("running", rate_per_sec=0.0, eta_seconds=(0.0 if todo_total == 0 else None))
+
+        def process_decode_and_hash(entry: tuple[str, Path, int, int, bool]) -> tuple[Any, np.ndarray | None]:
+            rel, path, fbytes, mtime_ns, is_video = entry
+            try:
+                sha = sha256_file(path)
+            except OSError:
+                return ("FAILED", rel), None
+            if is_video:
+                try:
+                    st_after = path.stat()
+                except OSError:
+                    return ("FAILED", rel), None
+                if int(st_after.st_size) != fbytes or int(st_after.st_mtime_ns) != mtime_ns:
+                    return ("FAILED", rel), None
+                return (rel, path.name, fbytes, mtime_ns, is_video, sha, None, None, None, None, None), None
+            rgb = decode_image_gray_rgb(path)
             try:
                 st_after = path.stat()
             except OSError:
                 return ("FAILED", rel), None
             if int(st_after.st_size) != fbytes or int(st_after.st_mtime_ns) != mtime_ns:
                 return ("FAILED", rel), None
-            return (rel, path.name, fbytes, mtime_ns, is_video, sha, None, None, None, None, None), None
-        rgb = decode_image_gray_rgb(path)
-        try:
-            st_after = path.stat()
-        except OSError:
-            return ("FAILED", rel), None
-        if int(st_after.st_size) != fbytes or int(st_after.st_mtime_ns) != mtime_ns:
-            return ("FAILED", rel), None
-        if rgb is None:
-            return (rel, path.name, fbytes, mtime_ns, is_video, sha, None, None, None, None, None), None
-        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        dhash = compute_dhash_hex(gray)
-        exp = compute_exposure_score(gray)
-        face_cascade, eye_cascade = get_worker_cascades()
-        faces_count, eyes_open, face_sharp = compute_faces_and_eyes(gray, face_cascade, eye_cascade)
-        return (rel, path.name, fbytes, mtime_ns, is_video, sha, dhash, exp, faces_count, eyes_open, face_sharp), gray
+            if rgb is None:
+                return (rel, path.name, fbytes, mtime_ns, is_video, sha, None, None, None, None, None), None
+            gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            dhash = compute_dhash_hex(gray)
+            exp = compute_exposure_score(gray)
+            face_cascade, eye_cascade = get_worker_cascades()
+            faces_count, eyes_open, face_sharp = compute_faces_and_eyes(gray, face_cascade, eye_cascade)
+            return (rel, path.name, fbytes, mtime_ns, is_video, sha, dhash, exp, faces_count, eyes_open, face_sharp), gray
 
-    processed = 0
-    since_checkpoint = 0
-    any_cuda_used = False
-    any_cuda_fallback = False
+        since_checkpoint = 0
+        any_cuda_used = False
+        any_cuda_fallback = False
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=io_workers) as pool:
-        for start in range(0, len(todo), batch_size):
-            chunk = todo[start : start + batch_size]
-            decoded_pairs = list(pool.map(process_decode_and_hash, chunk))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=io_workers) as pool:
+            for start in range(0, len(todo), batch_size):
+                chunk = todo[start : start + batch_size]
+                decoded_pairs = list(pool.map(process_decode_and_hash, chunk))
 
-            meta_with_img: list[tuple[Any, np.ndarray]] = []
-            db_rows: list[tuple[Any, ...]] = []
-            failed_rels: list[tuple[str]] = []
+                meta_with_img: list[tuple[Any, np.ndarray]] = []
+                db_rows: list[tuple[Any, ...]] = []
+                failed_rels: list[tuple[str]] = []
 
-            for meta, gray in decoded_pairs:
-                if meta is None:
-                    continue
-                if isinstance(meta, tuple) and len(meta) == 2 and meta[0] == "FAILED":
-                    rel = meta[1]
-                    failed_rels.append((rel,))
-                    print(f"[warn] Failed to read {rel}; dropping stale cache entry for retry.", flush=True)
-                    continue
-                if gray is not None:
-                    meta_with_img.append((meta, gray))
-                else:
-                    rel, fname, fbytes, mtime_ns, is_video, sha = meta[:6]
-                    db_rows.append((rel, fname, fbytes, mtime_ns, SCHEMA_VERSION, int(is_video), sha, None, None, None, None, None, "hash-only"))
+                for meta, gray in decoded_pairs:
+                    if meta is None:
+                        continue
+                    if isinstance(meta, tuple) and len(meta) == 2 and meta[0] == "FAILED":
+                        rel = meta[1]
+                        failed_rels.append((rel,))
+                        print(f"[warn] Failed to read {rel}; dropping stale cache entry for retry.", flush=True)
+                        continue
+                    if gray is not None:
+                        meta_with_img.append((meta, gray))
+                    else:
+                        rel, fname, fbytes, mtime_ns, is_video, sha = meta[:6]
+                        db_rows.append((rel, fname, fbytes, mtime_ns, SCHEMA_VERSION, int(is_video), sha, None, None, None, None, None, "hash-only"))
 
-            if failed_rels:
-                conn.executemany("DELETE FROM files WHERE rel_path = ?", failed_rels)
+                if failed_rels:
+                    failed_count += len(failed_rels)
+                    conn.executemany("DELETE FROM files WHERE rel_path = ?", failed_rels)
 
-            if meta_with_img:
-                grays = [g for _, g in meta_with_img]
-                sharp_vals, batch_used_cuda = score_batch_sharpness(grays, use_cuda=use_cuda, lap_kernel=lap_k, sobel_x=sx_k, sobel_y=sy_k)
-                if batch_used_cuda:
-                    any_cuda_used = True
-                elif use_cuda and not any_cuda_fallback:
-                    any_cuda_fallback = True
-                    print("[warn] CUDA batch failed; fell back to CPU.", flush=True)
-                batch_device = device_mode if batch_used_cuda else "cpu"
-                for (meta, _gray), sharp in zip(meta_with_img, sharp_vals):
-                    rel, fname, fbytes, mtime_ns, is_video, sha, dhash, exp, faces_count, eyes_open, face_sharp = meta
-                    q = combined_quality_score(sharp, exp, faces_count, eyes_open, face_sharp)
-                    sharp_clean = round(float(sharp), 2) if math.isfinite(float(sharp)) else 0.0
-                    db_rows.append(
-                        (
-                            rel,
-                            fname,
-                            fbytes,
-                            mtime_ns,
-                            SCHEMA_VERSION,
-                            int(is_video),
-                            sha,
-                            dhash,
-                            sharp_clean,
-                            q,
-                            int(faces_count),
-                            round(float(eyes_open), 3),
-                            batch_device,
+                if meta_with_img:
+                    grays = [g for _, g in meta_with_img]
+                    sharp_vals, batch_used_cuda = score_batch_sharpness(grays, use_cuda=use_cuda, lap_kernel=lap_k, sobel_x=sx_k, sobel_y=sy_k)
+                    if batch_used_cuda:
+                        any_cuda_used = True
+                    elif use_cuda and not any_cuda_fallback:
+                        any_cuda_fallback = True
+                        print("[warn] CUDA batch failed; fell back to CPU.", flush=True)
+                    batch_device = device_mode if batch_used_cuda else "cpu"
+                    for (meta, _gray), sharp in zip(meta_with_img, sharp_vals):
+                        rel, fname, fbytes, mtime_ns, is_video, sha, dhash, exp, faces_count, eyes_open, face_sharp = meta
+                        q = combined_quality_score(sharp, exp, faces_count, eyes_open, face_sharp)
+                        sharp_clean = round(float(sharp), 2) if math.isfinite(float(sharp)) else 0.0
+                        db_rows.append(
+                            (
+                                rel,
+                                fname,
+                                fbytes,
+                                mtime_ns,
+                                SCHEMA_VERSION,
+                                int(is_video),
+                                sha,
+                                dhash,
+                                sharp_clean,
+                                q,
+                                int(faces_count),
+                                round(float(eyes_open), 3),
+                                batch_device,
+                            )
                         )
+
+                if db_rows:
+                    conn.executemany(
+                        """
+                        INSERT OR REPLACE INTO files (
+                            rel_path, filename, bytes, mtime_ns, schema_version, is_video,
+                            sha256, dhash, sharpness, quality_score, faces_count, eyes_open_score, device_used
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        db_rows,
                     )
+                    processed += len(db_rows)
+                    since_checkpoint += len(db_rows)
 
-            if db_rows:
-                conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO files (
-                        rel_path, filename, bytes, mtime_ns, schema_version, is_video,
-                        sha256, dhash, sharpness, quality_score, faces_count, eyes_open_score, device_used
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    db_rows,
-                )
-                processed += len(db_rows)
-                since_checkpoint += len(db_rows)
-
-            if since_checkpoint >= checkpoint_every or (start + batch_size) >= len(todo) or failed_rels:
-                conn.commit()
-                since_checkpoint = 0
-                elapsed = max(0.01, time.time() - t0)
-                rate = processed / elapsed
                 cur_mode = device_mode if (any_cuda_used and not any_cuda_fallback) else (f"{device_mode}+cpu-fallback" if any_cuda_used else "cpu")
-                print(f"[progress] {processed}/{len(todo)} processed ({rate:.1f} files/s, mode={cur_mode})", flush=True)
+                now = time.time()
+                run_elapsed = max(0.05, now - processing_t0)
+                rate = processed / run_elapsed
+                remaining = max(0, todo_total - processed)
+                eta = round(remaining / rate, 1) if rate > 0.05 and remaining > 0 else (0.0 if remaining == 0 else None)
 
-    final_device_mode = device_mode if (any_cuda_used and not any_cuda_fallback) else (f"{device_mode}+cpu-fallback" if any_cuda_used else ("cpu" if not todo else "cpu"))
-    if not todo and use_cuda:
-        # Preserve declared CUDA mode when every row was already cached from a previous run
-        final_device_mode = device_mode
+                if stop_requested:
+                    conn.commit()
+                    emit_progress("paused", rate_per_sec=rate, eta_seconds=eta, mode_override=cur_mode)
+                    print(f"[paused] {cached_at_start + processed}/{total_files} checkpointed on SIGTERM.", flush=True)
+                    return {"version": SCHEMA_VERSION, "paused": True, "totalFiles": total_files, "completedFiles": cached_at_start + processed}
 
-    if limit is None and had_walk_errors:
-        conn.close()
-        print("[warn] Incomplete full scan (traversal/stat errors); keeping existing snapshot unchanged.", flush=True)
-        return {"version": SCHEMA_VERSION, "incomplete": True, "totalFiles": len(existing)}
+                should_checkpoint = since_checkpoint >= checkpoint_every or (start + batch_size) >= len(todo) or bool(failed_rels)
+                if should_checkpoint:
+                    conn.commit()
+                    since_checkpoint = 0
+                    elapsed = max(0.01, now - t0)
+                    print(f"[progress] {processed}/{todo_total} processed ({processed / elapsed:.1f} files/s, mode={cur_mode})", flush=True)
 
-    payload = export_snapshot(conn, output_json, gpu_name=gpu_name, device_mode=final_device_mode)
-    conn.close()
-    print(
-        f"[done] total={payload['totalFiles']} exactDups={payload['exactDupGroups']} nearDups={payload['nearDupGroups']} elapsed={time.time() - t0:.1f}s -> {output_json}",
-        flush=True,
-    )
-    return payload
+                if should_checkpoint or (now - last_progress_write) >= 2.0:
+                    emit_progress("running", rate_per_sec=rate, eta_seconds=eta, mode_override=cur_mode)
+                    last_progress_write = now
+
+        final_device_mode = device_mode if (any_cuda_used and not any_cuda_fallback) else (f"{device_mode}+cpu-fallback" if any_cuda_used else ("cpu" if not todo else "cpu"))
+        if not todo and use_cuda:
+            # Preserve declared CUDA mode when every row was already cached from a previous run
+            final_device_mode = device_mode
+        cur_mode = final_device_mode
+
+        if stop_requested:
+            conn.commit()
+            emit_progress("paused", completed_override=cached_at_start + processed, mode_override=final_device_mode)
+            print(f"[paused] Stopped before export on SIGTERM; existing export preserved.", flush=True)
+            return {"version": SCHEMA_VERSION, "paused": True, "totalFiles": total_files, "completedFiles": cached_at_start + processed}
+
+        if limit is None and had_walk_errors:
+            err_msg = "Incomplete full scan (traversal/stat errors); keeping existing snapshot unchanged."
+            emit_progress("error", error=err_msg, mode_override=final_device_mode)
+            print(f"[warn] {err_msg}", flush=True)
+            return {"version": SCHEMA_VERSION, "incomplete": True, "totalFiles": len(existing)}
+
+        emit_progress("exporting", eta_seconds=0.0, completed_override=cached_at_start + processed, mode_override=final_device_mode)
+        payload = export_snapshot(conn, output_json, gpu_name=gpu_name, device_mode=final_device_mode)
+        final_total = max(total_files, payload["totalFiles"])
+        final_status = "partial" if failed_count > 0 else "completed"
+        final_err = f"{failed_count} file(s) failed to read or changed during indexing; rerun to retry." if failed_count > 0 else None
+        emit_progress(
+            final_status,
+            eta_seconds=0.0,
+            total_override=final_total,
+            completed_override=payload["totalFiles"],
+            exact_dup_groups=payload["exactDupGroups"],
+            near_dup_groups=payload["nearDupGroups"],
+            error=final_err,
+            mode_override=final_device_mode,
+        )
+        print(
+            f"[done] total={payload['totalFiles']} failed={failed_count} exactDups={payload['exactDupGroups']} nearDups={payload['nearDupGroups']} elapsed={time.time() - t0:.1f}s -> {output_json}",
+            flush=True,
+        )
+        return payload
+    except Exception as exc:
+        emit_progress("error", error=str(exc))
+        raise
+    finally:
+        heartbeat_stop.set()
+        if heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=1.0)
+        if conn is not None:
+            conn.close()
+        if is_main_thread and prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def main() -> None:
@@ -622,6 +815,7 @@ def main() -> None:
     parser.add_argument("--photos-dir", default="/photos")
     parser.add_argument("--cache-db", default="/cache/cache.sqlite")
     parser.add_argument("--output-json", default="/output/unraid_index.json")
+    parser.add_argument("--progress-json", default="")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--io-workers", type=int, default=6)
     parser.add_argument("--batch-size", type=int, default=16)
@@ -642,6 +836,7 @@ def main() -> None:
         gpu_budget_mb=args.gpu_budget_mb,
         force_cpu=args.force_cpu,
         allow_empty_prune=args.allow_empty_prune,
+        progress_json=Path(args.progress_json) if args.progress_json else None,
     )
 
 

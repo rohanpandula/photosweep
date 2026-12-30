@@ -285,13 +285,26 @@ def generate_thumbnail(path: Path, max_side: int = 640) -> bytes | None:
 
 
 class MediaCacheStore:
-    def __init__(self, photos_root: Path, cache_dir: Path, workers: int = 6, max_side: int = 640):
+    def __init__(
+        self,
+        photos_root: Path,
+        cache_dir: Path,
+        workers: int = 6,
+        max_side: int = 640,
+        indexer_progress_path: Path | None = None,
+        indexer_output_path: Path | None = None,
+    ):
         self.photos_root = photos_root
         self.cache_dir = cache_dir
         self.thumbs_dir = cache_dir / "thumbs"
         self.db_path = cache_dir / "provenance.sqlite"
         self.workers = max(1, min(16, int(workers)))
         self.default_max_side = max(128, min(1600, int(max_side)))
+        self.indexer_progress_path = indexer_progress_path
+        self.indexer_output_path = indexer_output_path
+        self._index_meta_lock = threading.Lock()
+        self._index_meta_cache_key: tuple[int, int] | None = None
+        self._index_meta_cache_val: dict[str, Any] | None = None
 
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -525,6 +538,194 @@ class MediaCacheStore:
                     results[norm_rel] = prov
         return results
 
+    def _read_index_output_meta(self) -> dict[str, Any] | None:
+        if self.indexer_output_path is None:
+            return None
+        try:
+            st = self.indexer_output_path.stat()
+        except OSError:
+            return None
+        cache_key = (int(st.st_size), int(st.st_mtime_ns))
+        with self._index_meta_lock:
+            if self._index_meta_cache_key == cache_key and self._index_meta_cache_val is not None:
+                return dict(self._index_meta_cache_val)
+
+        parsed: dict[str, Any] | None = None
+        try:
+            with self.indexer_output_path.open("rb") as f:
+                head = f.read(4096).decode("utf-8", errors="ignore")
+            marker_idx = head.find(',"files":[')
+            if marker_idx != -1:
+                parsed = json.loads(head[:marker_idx] + "}")
+            else:
+                alt_idx = head.find('"files":[')
+                if alt_idx != -1:
+                    prefix = head[:alt_idx].rstrip()
+                    if prefix.endswith(","):
+                        prefix = prefix[:-1]
+                    parsed = json.loads(prefix + "}")
+            if not isinstance(parsed, dict):
+                full_data = json.loads(self.indexer_output_path.read_text(encoding="utf-8"))
+                parsed = full_data if isinstance(full_data, dict) else None
+        except Exception:
+            try:
+                full_data = json.loads(self.indexer_output_path.read_text(encoding="utf-8"))
+                parsed = full_data if isinstance(full_data, dict) else None
+            except Exception:
+                return None
+
+        if parsed is None:
+            return None
+
+        def _opt_int(val: Any) -> int | None:
+            try:
+                return None if val is None else int(val)
+            except (TypeError, ValueError):
+                return None
+
+        total_meta = _opt_int(parsed.get("totalFiles"))
+        if total_meta is None:
+            return None
+
+        meta = {
+            "totalFiles": total_meta,
+            "generatedAt": parsed.get("generatedAt") if isinstance(parsed.get("generatedAt"), str) else None,
+            "gpuName": str(parsed.get("gpuName") or ""),
+            "deviceMode": str(parsed.get("deviceMode") or ""),
+            "exactDupGroups": _opt_int(parsed.get("exactDupGroups")),
+            "nearDupGroups": _opt_int(parsed.get("nearDupGroups")),
+            "indexBytes": int(st.st_size),
+        }
+        with self._index_meta_lock:
+            self._index_meta_cache_key = cache_key
+            self._index_meta_cache_val = meta
+        return dict(meta)
+
+    def indexer_status(self, stale_after_sec: float = 180.0) -> dict[str, Any]:
+        def _safe_int(val: Any, default: int = 0) -> int:
+            try:
+                return default if val is None or isinstance(val, bool) else int(val)
+            except (TypeError, ValueError):
+                return default
+
+        def _safe_opt_int(val: Any) -> int | None:
+            try:
+                return None if val is None or isinstance(val, bool) else int(val)
+            except (TypeError, ValueError):
+                return None
+
+        def _safe_float(val: Any, default: float = 0.0) -> float:
+            try:
+                return default if val is None or isinstance(val, bool) else float(val)
+            except (TypeError, ValueError):
+                return default
+
+        def _safe_opt_float(val: Any) -> float | None:
+            try:
+                return None if val is None or isinstance(val, bool) else float(val)
+            except (TypeError, ValueError):
+                return None
+
+        def _unavailable() -> dict[str, Any]:
+            return {
+                "available": False,
+                "status": "idle",
+                "totalFiles": 0,
+                "cachedAtStart": 0,
+                "todoTotal": 0,
+                "processedInRun": 0,
+                "completedFiles": 0,
+                "failedCount": 0,
+                "ratePerSec": 0.0,
+                "etaSeconds": None,
+                "deviceMode": "",
+                "gpuName": "",
+                "updatedAt": None,
+                "exactDupGroups": None,
+                "nearDupGroups": None,
+                "indexTotalFiles": None,
+                "indexGeneratedAt": None,
+                "indexBytes": None,
+                "error": None,
+            }
+
+        try:
+            meta = self._read_index_output_meta()
+            data: dict[str, Any] | None = None
+            if self.indexer_progress_path is not None and self.indexer_progress_path.is_file():
+                try:
+                    raw = json.loads(self.indexer_progress_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data = raw
+                except Exception:
+                    data = None
+
+            if data is not None:
+                status = str(data.get("status") or "idle")
+                err_msg = data.get("error") if isinstance(data.get("error"), str) else None
+                updated_at = _safe_opt_float(data.get("updatedAt"))
+                if status in ("scanning", "running", "exporting") and updated_at is not None:
+                    if time.time() - updated_at > stale_after_sec:
+                        status = "stalled"
+                if status in ("completed", "partial") and self.indexer_output_path is not None and meta is None:
+                    status = "error"
+                    err_msg = "Exported index file is missing or unreadable."
+                exact_dup = _safe_opt_int(data.get("exactDupGroups"))
+                near_dup = _safe_opt_int(data.get("nearDupGroups"))
+                if exact_dup is None and meta is not None:
+                    exact_dup = meta.get("exactDupGroups")
+                if near_dup is None and meta is not None:
+                    near_dup = meta.get("nearDupGroups")
+                return {
+                    "available": True,
+                    "status": status,
+                    "totalFiles": _safe_int(data.get("totalFiles")),
+                    "cachedAtStart": _safe_int(data.get("cachedAtStart")),
+                    "todoTotal": _safe_int(data.get("todoTotal")),
+                    "processedInRun": _safe_int(data.get("processedInRun")),
+                    "completedFiles": _safe_int(data.get("completedFiles")),
+                    "failedCount": _safe_int(data.get("failedCount")),
+                    "ratePerSec": _safe_float(data.get("ratePerSec")),
+                    "etaSeconds": _safe_opt_float(data.get("etaSeconds")),
+                    "deviceMode": str(data.get("deviceMode") or ""),
+                    "gpuName": str(data.get("gpuName") or ""),
+                    "updatedAt": updated_at,
+                    "exactDupGroups": exact_dup,
+                    "nearDupGroups": near_dup,
+                    "indexTotalFiles": meta.get("totalFiles") if meta else None,
+                    "indexGeneratedAt": meta.get("generatedAt") if meta else None,
+                    "indexBytes": meta.get("indexBytes") if meta else None,
+                    "error": err_msg,
+                }
+
+            if meta is not None:
+                total = _safe_int(meta.get("totalFiles"))
+                return {
+                    "available": True,
+                    "status": "completed",
+                    "totalFiles": total,
+                    "cachedAtStart": 0,
+                    "todoTotal": 0,
+                    "processedInRun": 0,
+                    "completedFiles": total,
+                    "failedCount": 0,
+                    "ratePerSec": 0.0,
+                    "etaSeconds": 0.0,
+                    "deviceMode": meta.get("deviceMode") or "",
+                    "gpuName": meta.get("gpuName") or "",
+                    "updatedAt": None,
+                    "exactDupGroups": meta.get("exactDupGroups"),
+                    "nearDupGroups": meta.get("nearDupGroups"),
+                    "indexTotalFiles": total,
+                    "indexGeneratedAt": meta.get("generatedAt"),
+                    "indexBytes": meta.get("indexBytes"),
+                    "error": None,
+                }
+        except Exception:
+            return _unavailable()
+
+        return _unavailable()
+
     def health(self) -> dict[str, Any]:
         with self._db_lock:
             row = self._conn.execute("SELECT COUNT(*) FROM media_cache").fetchone()
@@ -538,6 +739,7 @@ class MediaCacheStore:
             "cachedCount": cached_count,
             "cacheBytes": cache_bytes,
             "activeJob": active,
+            "indexerStatus": self.indexer_status(),
         }
 
     def warm_status(self) -> dict[str, Any]:
@@ -655,11 +857,13 @@ def make_handler(store: MediaCacheStore):
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+        def _send_json(self, code: int, payload: dict[str, Any], no_store: bool = False) -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            if no_store:
+                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
@@ -677,10 +881,13 @@ def make_handler(store: MediaCacheStore):
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path == "/health":
-                self._send_json(200, store.health())
+                self._send_json(200, store.health(), no_store=True)
                 return
             if parsed.path == "/warm/status":
-                self._send_json(200, store.warm_status())
+                self._send_json(200, store.warm_status(), no_store=True)
+                return
+            if parsed.path == "/indexer/status":
+                self._send_json(200, store.indexer_status(), no_store=True)
                 return
             if parsed.path == "/thumb":
                 qs = urllib.parse.parse_qs(parsed.query)
@@ -751,6 +958,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8791)
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--max-side", type=int, default=640)
+    parser.add_argument("--indexer-progress", default="")
+    parser.add_argument("--indexer-output", default="")
     args = parser.parse_args()
 
     store = MediaCacheStore(
@@ -758,6 +967,8 @@ def main() -> None:
         cache_dir=Path(args.cache_dir),
         workers=args.workers,
         max_side=args.max_side,
+        indexer_progress_path=Path(args.indexer_progress) if args.indexer_progress else None,
+        indexer_output_path=Path(args.indexer_output) if args.indexer_output else None,
     )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(store))
     print(f"photosweep-media-server listening on {args.host}:{args.port} (photos={args.photos_dir}, cache={args.cache_dir}, workers={args.workers})", flush=True)

@@ -119,4 +119,47 @@ final class MediaServerClientTests: XCTestCase {
         ))
         XCTAssertTrue(url.absoluteString.contains("IMG%2B1%26a.JPG"))
     }
+
+    func testIndexerStatusDecodingAndHealthBackwardCompatibility() throws {
+        let legacyHealthJSON = Data(#"{"ok":true,"cachedCount":42,"cacheBytes":1024}"#.utf8)
+        let legacyHealth = try JSONDecoder().decode(MediaServerHealth.self, from: legacyHealthJSON)
+        XCTAssertTrue(legacyHealth.ok)
+        XCTAssertNil(legacyHealth.indexerStatus)
+
+        let runningJSON = Data(#"""
+        {
+          "available": true,
+          "status": "running",
+          "totalFiles": 230711,
+          "cachedAtStart": 35000,
+          "todoTotal": 195711,
+          "processedInRun": 2420,
+          "completedFiles": 37420,
+          "ratePerSec": 7.8,
+          "etaSeconds": 24720.0,
+          "deviceMode": "cuda:NVIDIA RTX A4000",
+          "gpuName": "NVIDIA RTX A4000"
+        }
+        """#.utf8)
+        let st = try JSONDecoder().decode(MediaServerIndexerStatus.self, from: runningJSON)
+        XCTAssertTrue(st.isActive)
+        XCTAssertTrue(st.isCUDA)
+        XCTAssertEqual(st.shortDeviceLabel, "RTX A4000")
+        XCTAssertEqual(st.formattedETA, "6h 52m")
+        XCTAssertEqual(st.fraction, 37420.0 / 230711.0, accuracy: 0.0001)
+
+        let cpuFallback = MediaServerIndexerStatus(available: true, status: "running", totalFiles: 100, completedFiles: 90, failedCount: 2, etaSeconds: 45, deviceMode: "cpu", gpuName: "NVIDIA RTX A4000")
+        XCTAssertFalse(cpuFallback.isCUDA)
+        XCTAssertEqual(cpuFallback.shortDeviceLabel, "CPU")
+        XCTAssertEqual(cpuFallback.failedCount, 2)
+        XCTAssertEqual(cpuFallback.formattedETA, "<1m")
+
+        let partialJSON = Data(#"{"available":true,"status":"partial","failedCount":3}"#.utf8)
+        let partial = try JSONDecoder().decode(MediaServerIndexerStatus.self, from: partialJSON)
+        XCTAssertTrue(partial.isPartial)
+        XCTAssertEqual(partial.failedCount, 3)
+        XCTAssertEqual(partial.totalFiles, 0)
+        XCTAssertEqual(partial.fraction, 0)
+        XCTAssertNil(partial.formattedETA)
+    }
 }

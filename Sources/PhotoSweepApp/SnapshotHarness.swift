@@ -191,7 +191,79 @@ enum SnapshotHarness {
             render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("17_server_warm_progress_1440x900.png"))
         }
 
-        print("Rendered 17 snapshots to \(outputDirectory.path)")
+        // 18. Bottom-Left Live RTX A4000 Indexer Progress Bar (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.largePhotos)
+            vm.selectedItemId = "mock-lp-0"
+            vm.mediaServerReachable = true
+            vm.indexerStatus = MediaServerIndexerStatus(
+                available: true,
+                status: "running",
+                totalFiles: 230711,
+                cachedAtStart: 35328,
+                todoTotal: 195383,
+                processedInRun: 2092,
+                completedFiles: 37420,
+                ratePerSec: 7.8,
+                etaSeconds: 24720,
+                deviceMode: "cuda:NVIDIA RTX A4000",
+                gpuName: "NVIDIA RTX A4000",
+                updatedAt: Date().timeIntervalSince1970
+            )
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("18_sidebar_indexer_running_1440x900.png"))
+        }
+
+        // 19. Bottom-Left Indexer Bar Narrow Width (1024x768)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.largePhotos)
+            vm.showInspector = false
+            vm.mediaServerReachable = true
+            vm.indexerStatus = MediaServerIndexerStatus(
+                available: true,
+                status: "running",
+                totalFiles: 230711,
+                cachedAtStart: 35328,
+                todoTotal: 195383,
+                processedInRun: 2092,
+                completedFiles: 37420,
+                ratePerSec: 7.8,
+                etaSeconds: 24720,
+                deviceMode: "cuda:NVIDIA RTX A4000",
+                gpuName: "NVIDIA RTX A4000",
+                updatedAt: Date().timeIntervalSince1970
+            )
+            render(ContentView(vm: vm), size: CGSize(width: 1024, height: 768), to: outputDirectory.appendingPathComponent("19_sidebar_indexer_narrow_1024x768.png"))
+        }
+
+        // 20. Bottom-Left Indexer Completed State (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.largePhotos)
+            vm.selectedItemId = "mock-lp-0"
+            vm.mediaServerReachable = true
+            vm.indexerStatus = MediaServerIndexerStatus(
+                available: true,
+                status: "completed",
+                totalFiles: 230711,
+                cachedAtStart: 230711,
+                todoTotal: 0,
+                processedInRun: 0,
+                completedFiles: 230711,
+                ratePerSec: 0,
+                etaSeconds: 0,
+                deviceMode: "cuda:NVIDIA RTX A4000",
+                gpuName: "NVIDIA RTX A4000",
+                exactDupGroups: 148,
+                nearDupGroups: 412,
+                indexTotalFiles: 230711,
+                indexGeneratedAt: "2026-12-30T23:55:00Z"
+            )
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("20_sidebar_indexer_completed_1440x900.png"))
+        }
+
+        print("Rendered 20 snapshots to \(outputDirectory.path)")
     }
 
     private static func render<V: View>(_ view: V, size: CGSize, to url: URL) {
