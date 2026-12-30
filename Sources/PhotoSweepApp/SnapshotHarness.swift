@@ -1,0 +1,170 @@
+import AppKit
+import Foundation
+import PhotoSweepCore
+import SwiftUI
+
+/// Renders all modified view states (including transient scanning/apply progress and narrow widths)
+/// strictly from synthetic `MockLibraryGenerator` data into PNGs. NEVER accesses PhotoKit or real files.
+@MainActor
+enum SnapshotHarness {
+    static func run(outputDirectory: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+
+        let tmpStore = fm.temporaryDirectory.appendingPathComponent("photosweep_snapstore_\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tmpStore) }
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        func makeVM() -> AppViewModel {
+            let vm = AppViewModel(demoMode: true, storeDirectory: tmpStore)
+            vm.decisions["mock-raw-1"] = .stripRaw
+            vm.decisions["mock-raw-6"] = .stripRaw
+            vm.decisions["pair:mock-raw-3"] = .stripRaw
+            vm.decisions["mock-vid-1"] = .archiveAndDelete
+            vm.decisions["mock-lp-1"] = .downscale
+            return vm
+        }
+
+        // 1. RAW + JPEG Grid (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.rawPlusJpeg)
+            vm.viewMode = .grid
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("01_raw_jpeg_grid_1440x900.png"))
+        }
+
+        // 2. Separate RAW + JPEG Side-by-Side Loupe (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.rawPlusJpeg)
+            vm.selectedItemId = "pair:mock-raw-3"
+            vm.viewMode = .loupe
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("02_raw_jpeg_loupe_sidebyside_1440x900.png"))
+        }
+
+        // 3. Huge Videos Grid (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.hugeVideos)
+            vm.viewMode = .grid
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("03_huge_videos_grid_1440x900.png"))
+        }
+
+        // 4. Large Photos Downscale Grid (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.largePhotos)
+            vm.viewMode = .grid
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("04_large_photos_downscale_1440x900.png"))
+        }
+
+        // 5. Bursts Culler Loupe + Filmstrip (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.bursts)
+            if let nb = vm.filteredItems.first(where: { $0.burstKind == .nativeAppleBurst }) {
+                vm.selectedItemId = nb.id
+                vm.selectedBurstFrameId = nb.burstFrames[4].id
+                vm.keepPickedAndQueueRestForBurst(itemId: nb.id)
+            }
+            vm.viewMode = .loupe
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("05_bursts_culler_1440x900.png"))
+        }
+
+        // 6. Transient Scanning Progress State (1440x900)
+        do {
+            let vm = makeVM()
+            vm.isScanning = true
+            vm.scanPhase = "Hunting bursts"
+            vm.scanFraction = 0.62
+            vm.scanDetail = "Expanding 48 native bursts & clustering rapid-fire shots…"
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("06_scanning_transient_1440x900.png"))
+        }
+
+        // 7. Apply Queue Sheet (720x600)
+        do {
+            let vm = makeVM()
+            vm.decisions["mock-raw-2"] = .stripRaw // edited item to show guardrail count
+            vm.lastReceipt = MockLibraryGenerator.makeSampleReceipts().first
+            render(ApplyQueueSheet(vm: vm).preferredColorScheme(.dark), size: CGSize(width: 720, height: 600), to: outputDirectory.appendingPathComponent("07_apply_sheet_720x600.png"))
+        }
+
+        // 8. Transient Active Apply Progress State (720x600)
+        do {
+            let vm = makeVM()
+            vm.isApplying = true
+            vm.applyFraction = 0.44
+            vm.applyDetail = "Downscaling 2026-06-23_Portra400_120mm_Flatbed_Master_Scan_0002.TIF → HEIC (EXIF/GPS preserved)…"
+            render(ApplyQueueSheet(vm: vm).preferredColorScheme(.dark), size: CGSize(width: 720, height: 600), to: outputDirectory.appendingPathComponent("08_apply_progress_720x600.png"))
+        }
+
+        // 9. Narrow Width Layout (1024x768)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.rawPlusJpeg)
+            vm.showInspector = false
+            vm.viewMode = .grid
+            render(ContentView(vm: vm), size: CGSize(width: 1024, height: 768), to: outputDirectory.appendingPathComponent("09_narrow_width_1024x768.png"))
+        }
+
+        // 10. Receipts Sheet (720x500)
+        do {
+            let vm = makeVM()
+            render(ReceiptsSheet(vm: vm).preferredColorScheme(.dark), size: CGSize(width: 720, height: 500), to: outputDirectory.appendingPathComponent("10_receipts_sheet_720x500.png"))
+        }
+
+        // 11. Keyboard Shortcuts Cheat Sheet (720x520)
+        do {
+            let vm = makeVM()
+            render(ShortcutsSheet(vm: vm).preferredColorScheme(.dark), size: CGSize(width: 720, height: 520), to: outputDirectory.appendingPathComponent("11_shortcuts_sheet_720x520.png"))
+        }
+
+        // 12. RAW Only Grid (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.standaloneRaw)
+            vm.decisions["mock-sraw-1"] = .downscale
+            vm.decisions["mock-sraw-2"] = .downscale
+            vm.viewMode = .grid
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("12_raw_only_grid_1440x900.png"))
+        }
+
+        print("Rendered 12 snapshots to \(outputDirectory.path)")
+    }
+
+    private static func render<V: View>(_ view: V, size: CGSize, to url: URL) {
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        host.frame = NSRect(origin: .zero, size: size)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: CGPoint(x: -5000, y: -5000), size: size),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+
+        // Pump run loop briefly so SwiftUI NavigationSplitView & layouts settle
+        for _ in 0..<4 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let bounds = host.bounds
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: bounds) else {
+            window.close()
+            fputs("ERROR: Failed bitmapImageRep for \(url.lastPathComponent)\n", stderr)
+            return
+        }
+        host.cacheDisplay(in: bounds, to: rep)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: url, options: .atomic)
+        }
+        window.close()
+    }
+}

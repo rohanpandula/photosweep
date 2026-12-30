@@ -1,0 +1,332 @@
+import PhotoSweepCore
+import SwiftUI
+
+struct SidebarView: View {
+    @ObservedObject var vm: AppViewModel
+    @State private var showSettings = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Library & Scan Header
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles.rectangle.stack")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Darkroom.stripRaw)
+                    Text("PhotoSweep")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Darkroom.textPrimary)
+                    Spacer()
+                    Circle()
+                        .fill(vm.isAuthorized ? Darkroom.keep : Darkroom.warning)
+                        .frame(width: 7, height: 7)
+                }
+
+                if vm.isScanning {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(vm.scanPhase)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Darkroom.textPrimary)
+                            Spacer()
+                            Text("\(Int((vm.scanFraction * 100).rounded()))%")
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .foregroundStyle(Darkroom.stripRaw)
+                        }
+                        ProgressView(value: vm.scanFraction)
+                            .tint(Darkroom.stripRaw)
+                        Text(vm.scanDetail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Darkroom.textTertiary)
+                            .lineLimit(1)
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.elevated))
+                } else {
+                    Button {
+                        vm.requestAuthAndScan()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: vm.isAuthorized ? "arrow.clockwise" : "lock.open.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(vm.isAuthorized ? (vm.snapshot == nil ? "Scan Library" : "Rescan Library") : "Allow Photos Access")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Darkroom.stripRaw)
+                    .foregroundStyle(.black)
+                }
+
+                if let err = vm.scanError {
+                    Text(err)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Darkroom.delete)
+                        .lineLimit(3)
+                }
+            }
+            .padding(14)
+
+            Divider().overlay(Darkroom.border)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // 5 Criteria Buckets
+                    VStack(alignment: .leading, spacing: 4) {
+                        sectionHeader("CRITERIA BUCKETS")
+                        ForEach(CleanupCategory.allCases) { cat in
+                            categoryRow(cat)
+                        }
+                    }
+
+                    // Cull Status Quick Filter
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader("CULL STATUS")
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
+                            ForEach(CullFilter.allCases) { cf in
+                                let active = vm.criteria.cullFilter == cf
+                                Button {
+                                    vm.criteria.cullFilter = cf
+                                } label: {
+                                    Text(cf.label)
+                                        .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 4)
+                                        .foregroundStyle(active ? Darkroom.textPrimary : Darkroom.textSecondary)
+                                        .background(RoundedRectangle(cornerRadius: 6).fill(active ? Darkroom.elevated : Color.clear))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(active ? Darkroom.borderStrong : Darkroom.border, lineWidth: 0.75))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    // Collapsible Downscale & Thresholds
+                    DisclosureGroup(isExpanded: $showSettings) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            // Downscale Preset
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Downscale Target")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(Darkroom.textSecondary)
+                                Picker("", selection: $vm.downscalePreset.maxLongEdge) {
+                                    Text("Orig").tag(Int?.none)
+                                    Text("4096px").tag(Int?.some(4096))
+                                    Text("3072px").tag(Int?.some(3072))
+                                    Text("2048px").tag(Int?.some(2048))
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+
+                                HStack(spacing: 6) {
+                                    Picker("", selection: $vm.downscalePreset.format) {
+                                        ForEach(DownscaleFormat.allCases) { f in
+                                            Text(f.label).tag(f)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.segmented)
+                                    .controlSize(.small)
+
+                                    Picker("", selection: $vm.downscalePreset.quality) {
+                                        Text("78%").tag(0.78)
+                                        Text("85%").tag(0.85)
+                                        Text("92%").tag(0.92)
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 62)
+                                    .controlSize(.mini)
+                                }
+                            }
+
+                            // Burst Tuning
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Burst Detection")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(Darkroom.textSecondary)
+                                HStack {
+                                    Text("Max gap")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Darkroom.textTertiary)
+                                    Spacer()
+                                    Picker("", selection: $vm.thresholds.burstMaxGapSec) {
+                                        Text("1s").tag(1.0)
+                                        Text("2s").tag(2.0)
+                                        Text("3s").tag(3.0)
+                                        Text("5s").tag(5.0)
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 72)
+                                    .controlSize(.mini)
+                                }
+                                HStack {
+                                    Text("Min frames")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Darkroom.textTertiary)
+                                    Spacer()
+                                    Picker("", selection: $vm.thresholds.burstMinFrames) {
+                                        Text("3").tag(3)
+                                        Text("4").tag(4)
+                                        Text("6").tag(6)
+                                        Text("10").tag(10)
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 72)
+                                    .controlSize(.mini)
+                                }
+                                Text("Applies on next scan")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(Darkroom.textTertiary)
+                            }
+
+                            // Unraid icloudpd NAS Status
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: vm.nasAvailable ? "externaldrive.connected.to.line.below.fill" : "externaldrive.badge.xmark")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(vm.nasAvailable ? Darkroom.nas : Darkroom.textTertiary)
+                                    Text(vm.nasAvailable ? "Unraid NAS Ready" : "NAS Offline")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(vm.nasAvailable ? Darkroom.nas : Darkroom.textSecondary)
+                                }
+                                Text(vm.thresholds.nasPhotosPath)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(Darkroom.textTertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if let stats = vm.snapshot?.stats {
+                                    Text("\(stats.nasBackedUpCount) items verified on NAS")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(Darkroom.textTertiary)
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(Darkroom.card))
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        Text("TARGET & NAS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(Darkroom.textTertiary)
+                    }
+                }
+                .padding(12)
+            }
+
+            Divider().overlay(Darkroom.border)
+
+            // Footer: Receipts & Demo Tag
+            HStack {
+                Button {
+                    vm.showReceiptsSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 11))
+                        Text("Receipts")
+                            .font(.system(size: 11.5, weight: .medium))
+                        if !vm.receipts.isEmpty {
+                            Text("\(vm.receipts.count)")
+                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Darkroom.elevated))
+                        }
+                    }
+                    .foregroundStyle(Darkroom.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    vm.showShortcutsHelp = true
+                } label: {
+                    HStack(spacing: 4) {
+                        KeyCap(text: "?", subtle: true)
+                        Text("Keys")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(Darkroom.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if vm.demoMode {
+                    PillBadge(text: "DEMO", color: Darkroom.stage)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+        .background(Darkroom.sidebar)
+    }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(0.8)
+            .foregroundStyle(Darkroom.textTertiary)
+            .padding(.horizontal, 4)
+    }
+
+    private func categoryRow(_ cat: CleanupCategory) -> some View {
+        let active = vm.criteria.category == cat
+        let count = vm.count(for: cat)
+        let bytes = vm.bytes(for: cat)
+        let accent: Color = {
+            switch cat {
+            case .rawPlusJpeg: return Darkroom.stripRaw
+            case .hugeVideos: return Darkroom.delete
+            case .largePhotos: return Darkroom.downscale
+            case .bursts: return Darkroom.stage
+            case .standaloneRaw: return Darkroom.rawOnly
+            }
+        }()
+
+        return Button {
+            vm.selectCategory(cat)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: cat.systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(active ? accent : Darkroom.textTertiary)
+                    .frame(width: 18)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(cat.title)
+                        .font(.system(size: 12, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Darkroom.textPrimary : Darkroom.textSecondary)
+                        .lineLimit(1)
+                    Text(ByteFmt.compact(bytes))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(active ? accent : Darkroom.textTertiary)
+                }
+                Spacer()
+                if let idx = CleanupCategory.allCases.firstIndex(of: cat) {
+                    KeyCap(text: "\(idx + 1)", subtle: true)
+                }
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(active ? Darkroom.textPrimary : Darkroom.textTertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(active ? Color.white.opacity(0.09) : Color.clear))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(active ? Darkroom.elevated : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(active ? accent.opacity(0.35) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
