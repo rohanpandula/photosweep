@@ -51,6 +51,20 @@ struct LoupeCullView: View {
 
                     Spacer()
 
+                    if vm.activeCompareSibling != nil {
+                        Button("Exit Compare") {
+                            vm.clearSiblingCompare()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    } else if item.category != .rawPlusJpeg, let firstSib = vm.siblings(for: item).first {
+                        Button("Compare w/ \(firstSib.fileExtension)") {
+                            vm.openSiblingCompare(firstSib)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+
                     if vm.zoom100 && sharedPanOffset != .zero {
                         Button("Reset Pan") {
                             sharedPanOffset = .zero
@@ -78,15 +92,19 @@ struct LoupeCullView: View {
 
                 // Main Comparison / Playback / Burst Stage
                 Group {
-                    switch item.category {
-                    case .rawPlusJpeg where item.rawPairKind == .separate:
-                        separatePairStage(item)
-                    case .hugeVideos:
-                        videoStage(item)
-                    case .bursts:
-                        burstStage(item)
-                    default:
-                        singleAssetStage(item)
+                    if let sibling = vm.activeCompareSibling {
+                        siblingCompareStage(item, sibling: sibling)
+                    } else {
+                        switch item.category {
+                        case .rawPlusJpeg where item.rawPairKind == .separate:
+                            separatePairStage(item)
+                        case .hugeVideos:
+                            videoStage(item)
+                        case .bursts:
+                            burstStage(item)
+                        default:
+                            singleAssetStage(item)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -190,6 +208,91 @@ struct LoupeCullView: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.card))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(rightBadge.1.opacity(0.45), lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(14)
+    }
+
+    private func siblingCompareStage(_ item: MediaItem, sibling: SiblingAssetRef) -> some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "square.on.square")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Darkroom.warning)
+                Text(PairingEngine.siblingComparisonNote(primary: item, sibling: sibling))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Darkroom.textSecondary)
+                Spacer()
+                if sibling.isFavorite {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.pink)
+                }
+                if sibling.hasUserAdjustments {
+                    PillBadge(text: "Sibling Edited", color: Darkroom.warning)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Darkroom.warning.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Darkroom.warning.opacity(0.28), lineWidth: 0.75))
+
+            HStack(spacing: 10) {
+                VStack(spacing: 6) {
+                    HStack {
+                        PillBadge(
+                            text: "\(item.fileExtension) · \(ByteFmt.compact(item.primaryBytes)) · \(String(format: "%.1f", item.megapixels)) MP",
+                            color: Darkroom.downscale,
+                            filled: true
+                        )
+                        Text(item.filename)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Darkroom.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                    }
+                    ZoomablePhotoPane(
+                        assetId: item.primaryAssetId,
+                        seed: item.id,
+                        // Never silently substitute an unedited NAS original for an edited Photos asset in compare.
+                        nasFallbackPath: item.hasUserAdjustments ? nil : item.nasBackupPath,
+                        demoMode: vm.demoMode,
+                        zoomed: vm.zoom100,
+                        panOffset: $sharedPanOffset
+                    )
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.card))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Darkroom.downscale.opacity(0.45), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                VStack(spacing: 6) {
+                    HStack {
+                        PillBadge(
+                            text: "SIBLING \(sibling.fileExtension) · \(ByteFmt.compact(sibling.bytes)) · \(String(format: "%.1f", sibling.megapixels)) MP",
+                            color: Darkroom.keep,
+                            filled: true
+                        )
+                        Text(sibling.filename)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Darkroom.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                    }
+                    ZoomablePhotoPane(
+                        assetId: sibling.id,
+                        seed: sibling.id,
+                        // Never silently substitute an unedited NAS original for an edited Photos asset in compare.
+                        nasFallbackPath: sibling.hasUserAdjustments ? nil : sibling.nasBackupPath,
+                        demoMode: vm.demoMode,
+                        zoomed: vm.zoom100,
+                        panOffset: $sharedPanOffset
+                    )
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.card))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Darkroom.keep.opacity(0.45), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
             }
         }
         .padding(14)

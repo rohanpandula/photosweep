@@ -32,6 +32,11 @@ public final class AppViewModel: ObservableObject {
         didSet {
             if criteria != oldValue {
                 invalidateFilterCache()
+                if let owner = compareSiblingOwnerId, selectedItem?.id != owner {
+                    compareSibling = nil
+                    compareSiblingOwnerId = nil
+                }
+                scheduleInspectSelectedItem()
             }
         }
     }
@@ -66,13 +71,31 @@ public final class AppViewModel: ObservableObject {
         }
     }
     @Published public var selectedItemId: String? {
-        didSet { scheduleSessionSave() }
+        didSet {
+            if oldValue != selectedItemId {
+                compareSibling = nil
+                compareSiblingOwnerId = nil
+            }
+            scheduleSessionSave()
+            scheduleInspectSelectedItem()
+        }
     }
     @Published public var selectedItemIds: Set<String> = []
     public var selectionAnchorId: String? = nil
     private var selectionExplicitlyCleared: Bool = false
     @Published public var selectedBurstFrameId: String?
-    @Published public var viewMode: ViewMode = .grid
+    @Published public var viewMode: ViewMode = .grid {
+        didSet {
+            if viewMode == .grid {
+                compareSibling = nil
+                compareSiblingOwnerId = nil
+            }
+        }
+    }
+    @Published public var liveProvenance: [String: ImageProvenance] = [:]
+    @Published public var liveSiblings: [String: [SiblingAssetRef]] = [:]
+    @Published public var compareSibling: SiblingAssetRef? = nil
+    private var compareSiblingOwnerId: String? = nil
     @Published public var autoAdvance: Bool = true
     @Published public var showInspector: Bool = true
     @Published public var zoom100: Bool = false
@@ -128,6 +151,7 @@ public final class AppViewModel: ObservableObject {
     private var scanGeneration: Int = 0
     private var isRestoringSession = false
     private var saveSessionTask: Task<Void, Never>?
+    private var inspectTask: Task<Void, Never>?
 
     // Revision-cached derived collections so 68k+ libraries & Stream Deck dials stay fast
     private var filterRevision: Int = 1
@@ -419,6 +443,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func selectCategory(_ category: CleanupCategory) {
+        clearSiblingCompare()
         criteria.category = category
         criteria.extensionFilter = nil
         criteria.yearFilter = nil
@@ -433,6 +458,210 @@ public final class AppViewModel: ObservableObject {
     }
 
     // MARK: - Multi-Selection & Smart Batches
+
+    public func provenance(for item: MediaItem) -> ImageProvenance? {
+        item.provenance ?? liveProvenance[item.id]
+    }
+
+    public func siblings(for item: MediaItem) -> [SiblingAssetRef] {
+        let embedded = item.relatedVersions
+        return embedded.isEmpty ? (liveSiblings[item.id] ?? []) : embedded
+    }
+
+    public var activeCompareSibling: SiblingAssetRef? {
+        guard let sib = compareSibling,
+              let current = selectedItem,
+              compareSiblingOwnerId == current.id,
+              siblings(for: current).contains(where: { $0.id == sib.id }) else {
+            return nil
+        }
+        return sib
+    }
+
+    public func openSiblingCompare(_ sibling: SiblingAssetRef) {
+        compareSiblingOwnerId = selectedItem?.id
+        compareSibling = sibling
+        viewMode = .loupe
+    }
+
+    public func clearSiblingCompare() {
+        compareSibling = nil
+        compareSiblingOwnerId = nil
+    }
+
+    public func scheduleInspectSelectedItem() {
+        inspectTask?.cancel()
+        guard !demoMode,
+              let item = selectedItem,
+              item.category == .largePhotos || item.category == .standaloneRaw || item.category == .rawPlusJpeg else {
+            return
+        }
+        let itemId = item.id
+        let primaryAssetId = item.primaryAssetId
+        let filename = item.filename
+        let creationDate = item.creationDate
+        let nasBackupPath = item.nasBackupPath
+        let nasRootPath = thresholds.nasPhotosPath
+        let includeHidden = thresholds.includeHiddenAssets
+
+        let needProvenance = item.provenance == nil && liveProvenance[itemId] == nil
+        let needSiblings = item.relatedVersions.isEmpty && liveSiblings[itemId] == nil && item.category == .largePhotos && creationDate != nil
+        guard needProvenance || needSiblings else { return }
+
+        inspectTask = Task.detached(priority: .utility) { [weak self] in
+            // Debounce rapid arrow-key / Stream Deck scrubbing before touching disk or PhotoKit.
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+
+            var foundProv: ImageProvenance? = nil
+            if needProvenance {
+                if let path = nasBackupPath, FileManager.default.fileExists(atPath: path) {
+                    foundProv = ImageProvenanceReader.read(from: URL(fileURLWithPath: path), sourceLabel: "NAS")
+                }
+                if Task.isCancelled { return }
+                if foundProv == nil,
+                   let asset = PHAsset.fetchAssets(withLocalIdentifiers: [primaryAssetId], options: nil).firstObject {
+                    let resources = PHAssetResource.assetResources(for: asset)
+                    let primaryBytes = resources.first(where: { $0.type == .photo }).map { PhotoKitHelpers.resourceByteSize($0) } ?? 0
+                    // Avoid loading >512 MB originals fully into RAM when no NAS copy is available for lazy header reading.
+                    if primaryBytes == 0 || primaryBytes <= 512 * 1024 * 1024 {
+                        final class ReqBox: @unchecked Sendable {
+                            var id: PHImageRequestID = PHInvalidImageRequestID
+                        }
+                        let box = ReqBox()
+                        let localData: Data? = await withTaskCancellationHandler {
+                            await withCheckedContinuation { cont in
+                                let opts = PHImageRequestOptions()
+                                opts.isNetworkAccessAllowed = false
+                                opts.isSynchronous = false
+                                opts.version = .original
+                                var resumed = false
+                                box.id = PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, info in
+                                    let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                                    guard !resumed else { return }
+                                    resumed = true
+                                    cont.resume(returning: cancelled ? nil : data)
+                                }
+                            }
+                        } onCancel: {
+                            if box.id != PHInvalidImageRequestID {
+                                PHImageManager.default().cancelImageRequest(box.id)
+                            }
+                        }
+                        if let localData, !Task.isCancelled {
+                            foundProv = ImageProvenanceReader.read(from: localData, sourceLabel: "Local Photos")
+                        }
+                    }
+                }
+            }
+            if Task.isCancelled { return }
+
+            var foundSiblings: [SiblingAssetRef]? = nil
+            if needSiblings, let date = creationDate {
+                let opts = PHFetchOptions()
+                opts.includeHiddenAssets = includeHidden
+                opts.includeAssetSourceTypes = .typeUserLibrary
+                opts.includeAllBurstAssets = false
+                opts.predicate = NSPredicate(
+                    format: "creationDate >= %@ AND creationDate <= %@",
+                    date.addingTimeInterval(-120) as NSDate,
+                    date.addingTimeInterval(120) as NSDate
+                )
+                let windowAssets = PHAsset.fetchAssets(with: .image, options: opts)
+                var entries: [ImageIndexEntry] = []
+                var byId: [String: PHAsset] = [:]
+                for i in 0..<windowAssets.count {
+                    if Task.isCancelled { return }
+                    let a = windowAssets.object(at: i)
+                    let aid = a.localIdentifier
+                    let extInfo = PhotoKitHelpers.extendedInfo(a)
+                    var fname = extInfo.filename ?? ""
+                    var utiStr: String? = nil
+                    if fname.isEmpty {
+                        let resources = PHAssetResource.assetResources(for: a)
+                        if let best = resources.first(where: { $0.type == .photo }) ?? resources.first {
+                            fname = PhotoKitHelpers.resourceFilename(best)
+                            utiStr = PhotoKitHelpers.resourceUTI(best)
+                        }
+                    }
+                    // Keep candidate eligibility identical to PhotoKitScanner's nonRawIndex (exclude RAWs).
+                    if PairingEngine.isRawUTI(utiStr, filename: fname) { continue }
+                    entries.append(ImageIndexEntry(
+                        id: aid,
+                        filename: fname,
+                        uti: utiStr,
+                        creationDate: a.creationDate,
+                        pixelWidth: a.pixelWidth,
+                        pixelHeight: a.pixelHeight,
+                        isFavorite: a.isFavorite,
+                        isScreenshot: a.mediaSubtypes.contains(.photoScreenshot),
+                        hasUserAdjustments: PhotoKitHelpers.hasUserAdjustments(a),
+                        hasLocation: a.location != nil,
+                        caption: extInfo.caption,
+                        keywords: extInfo.keywords
+                    ))
+                    byId[aid] = a
+                }
+                let matches = PairingEngine.findSiblingEntries(
+                    forId: primaryAssetId,
+                    filename: filename,
+                    creationDate: date,
+                    candidates: entries
+                )
+                let nasIndex = NASBackupIndex(rootPath: nasRootPath)
+                let nasReady = nasIndex.isAvailable
+                var refs: [SiblingAssetRef] = []
+                for (entry, reason) in matches {
+                    if Task.isCancelled { return }
+                    var sibBytes: Int64 = 0
+                    var sibName = entry.filename
+                    var sibUTI = entry.uti ?? "public.jpeg"
+                    if let sibAsset = byId[entry.id] {
+                        let sRes = PHAssetResource.assetResources(for: sibAsset)
+                        if let sBest = sRes.first(where: { $0.type == .photo }) ?? sRes.first {
+                            sibBytes = PhotoKitHelpers.resourceByteSize(sBest)
+                            sibName = PhotoKitHelpers.resourceFilename(sBest)
+                            sibUTI = PhotoKitHelpers.resourceUTI(sBest)
+                        }
+                    }
+                    let sibNas = nasReady ? nasIndex.findBackup(filename: sibName, creationDate: entry.creationDate, expectedBytes: sibBytes) : nil
+                    refs.append(SiblingAssetRef(
+                        id: entry.id,
+                        filename: sibName,
+                        uti: sibUTI,
+                        bytes: sibBytes,
+                        pixelWidth: entry.pixelWidth,
+                        pixelHeight: entry.pixelHeight,
+                        creationDate: entry.creationDate,
+                        hasUserAdjustments: entry.hasUserAdjustments,
+                        isFavorite: entry.isFavorite,
+                        nasBackupPath: sibNas?.path,
+                        matchReason: reason
+                    ))
+                }
+                refs.sort { a, b in
+                    let aComp = PairingEngine.isCompressedPhotoUTI(a.uti, filename: a.filename)
+                    let bComp = PairingEngine.isCompressedPhotoUTI(b.uti, filename: b.filename)
+                    if aComp != bComp { return aComp }
+                    return a.bytes < b.bytes
+                }
+                foundSiblings = refs
+            }
+
+            if Task.isCancelled { return }
+            let finalProv = foundProv
+            let finalSibs = foundSiblings
+            await MainActor.run {
+                guard let self, !Task.isCancelled else { return }
+                if let finalProv {
+                    self.liveProvenance[itemId] = finalProv
+                }
+                if let finalSibs {
+                    self.liveSiblings[itemId] = finalSibs
+                }
+            }
+        }
+    }
 
     public func handleCardClick(itemId: String, commandHeld: Bool, shiftHeld: Bool) {
         let list = filteredItems
@@ -651,6 +880,9 @@ public final class AppViewModel: ObservableObject {
                 return
             }
             invalidateChangedBurstDecisions(previous: self.snapshot, next: snap)
+            self.liveProvenance.removeAll()
+            self.liveSiblings.removeAll()
+            self.clearSiblingCompare()
             self.snapshot = snap
             self.lastReceipt = nil
             try? receiptStore.saveAuditCache(snap)
@@ -1020,6 +1252,24 @@ public final class AppViewModel: ObservableObject {
             }
 
             if !appliedIds.isEmpty {
+                var removedAssetIds: Set<String> = []
+                for act in plan.actions where appliedIds.contains(act.id) {
+                    if act.item.category == .bursts {
+                        if act.decision == .keepBestDeleteRest || canary {
+                            removedAssetIds.formUnion(act.targetBurstFrameIds)
+                        } else if act.decision == .delete || act.decision == .archiveAndDelete {
+                            removedAssetIds.insert(act.item.primaryAssetId)
+                            removedAssetIds.formUnion(act.item.burstFrames.map(\.id))
+                        }
+                    } else {
+                        removedAssetIds.insert(act.item.primaryAssetId)
+                        if (act.decision == .delete || act.decision == .archiveAndDelete),
+                           let compId = act.item.companionAssetId {
+                            removedAssetIds.insert(compId)
+                        }
+                    }
+                }
+
                 var remaining: [MediaItem] = []
                 for var item in snap.items {
                     if item.category == .bursts {
@@ -1041,9 +1291,30 @@ public final class AppViewModel: ObservableObject {
                     } else if appliedIds.contains(item.id) {
                         decisions.removeValue(forKey: item.id)
                     } else {
+                        if let sibs = item.siblingVersions {
+                            let keptSibs = sibs.filter { !removedAssetIds.contains($0.id) }
+                            item.siblingVersions = keptSibs.isEmpty ? nil : keptSibs
+                        }
                         remaining.append(item)
                     }
                 }
+
+                // Prune stale sibling/provenance caches and active comparison references
+                for id in appliedIds {
+                    liveProvenance.removeValue(forKey: id)
+                    liveSiblings.removeValue(forKey: id)
+                }
+                for (ownerId, sibs) in liveSiblings {
+                    let keptSibs = sibs.filter { !removedAssetIds.contains($0.id) }
+                    if keptSibs.count != sibs.count {
+                        liveSiblings[ownerId] = keptSibs
+                    }
+                }
+                if let activeSib = compareSibling,
+                   removedAssetIds.contains(activeSib.id) || (compareSiblingOwnerId.map { appliedIds.contains($0) } ?? false) {
+                    clearSiblingCompare()
+                }
+
                 snap.items = remaining
                 snap.stats = AuditSnapshot.computeStats(
                     items: remaining,

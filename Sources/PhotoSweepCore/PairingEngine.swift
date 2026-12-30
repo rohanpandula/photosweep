@@ -441,4 +441,148 @@ public enum PairingEngine {
         }
         return result
     }
+
+    // MARK: - Same-Stem Sibling Detection
+
+    public struct SiblingIndex: Sendable {
+        private struct TimedEntry: Sendable {
+            let timestamp: TimeInterval
+            let entry: ImageIndexEntry
+        }
+
+        private let sortedByTime: [TimedEntry]
+
+        public init(entries: [ImageIndexEntry]) {
+            var timed: [TimedEntry] = []
+            timed.reserveCapacity(entries.count)
+            for entry in entries where !entry.isScreenshot {
+                guard let date = entry.creationDate else { continue }
+                timed.append(TimedEntry(timestamp: date.timeIntervalSince1970, entry: entry))
+            }
+            timed.sort { $0.timestamp < $1.timestamp }
+            self.sortedByTime = timed
+        }
+
+        public func matches(
+            forId targetId: String,
+            filename: String,
+            creationDate: Date?
+        ) -> [(entry: ImageIndexEntry, reason: String)] {
+            guard let targetDate = creationDate, !sortedByTime.isEmpty else { return [] }
+            let targetTs = targetDate.timeIntervalSince1970
+            let lowTs = targetTs - 120.0
+            let highTs = targetTs + 120.0
+
+            // Binary search for lower bound of [targetTs - 120, targetTs + 120]
+            var lo = 0
+            var hi = sortedByTime.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if sortedByTime[mid].timestamp < lowTs {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+
+            var window: [ImageIndexEntry] = []
+            var idx = lo
+            while idx < sortedByTime.count && sortedByTime[idx].timestamp <= highTs {
+                window.append(sortedByTime[idx].entry)
+                idx += 1
+            }
+            guard !window.isEmpty else { return [] }
+
+            return PairingEngine.findSiblingEntries(
+                forId: targetId,
+                filename: filename,
+                creationDate: targetDate,
+                candidates: window
+            )
+        }
+    }
+
+    /// Finds related library versions sharing the same normalized stem within ±120s (or derived `-`/`_` export within ±5s).
+    /// Requires non-nil creation dates on both sides to prevent camera counter rollover false positives (e.g., IMG_0042 from other years).
+    /// Intentionally does NOT require matching aspect ratios so cropped sibling exports remain discoverable.
+    public static func findSiblingEntries(
+        forId targetId: String,
+        filename: String,
+        creationDate: Date?,
+        candidates: [ImageIndexEntry]
+    ) -> [(entry: ImageIndexEntry, reason: String)] {
+        guard let targetDate = creationDate else { return [] }
+        let targetStem = normalizedStem(filename)
+        guard !targetStem.isEmpty else { return [] }
+
+        var matchedById: [String: (entry: ImageIndexEntry, reason: String, delta: Double)] = [:]
+        for cand in candidates {
+            guard cand.id != targetId, !cand.isScreenshot else { continue }
+            guard let candDate = cand.creationDate else { continue }
+            let candStem = normalizedStem(cand.filename)
+            guard !candStem.isEmpty else { continue }
+            let dt = abs(targetDate.timeIntervalSince(candDate))
+
+            var matchReason: String? = nil
+            if candStem == targetStem && dt <= 120.0 {
+                matchReason = "same_stem_time"
+            } else if min(targetStem.count, candStem.count) >= 4 && dt <= 5.0 {
+                let targetIsDerived = targetStem.hasPrefix(candStem + "-") || targetStem.hasPrefix(candStem + "_")
+                let candIsDerived = candStem.hasPrefix(targetStem + "-") || candStem.hasPrefix(targetStem + "_")
+                if targetIsDerived || candIsDerived {
+                    matchReason = "derived_export"
+                }
+            }
+
+            if let reason = matchReason {
+                if let existing = matchedById[cand.id] {
+                    if reason == "same_stem_time" && existing.reason != "same_stem_time" {
+                        matchedById[cand.id] = (cand, reason, dt)
+                    }
+                } else {
+                    matchedById[cand.id] = (cand, reason, dt)
+                }
+            }
+        }
+
+        return matchedById.values
+            .sorted { a, b in
+                let aComp = isCompressedPhotoUTI(a.entry.uti, filename: a.entry.filename)
+                let bComp = isCompressedPhotoUTI(b.entry.uti, filename: b.entry.filename)
+                if aComp != bComp { return aComp }
+                if a.delta != b.delta { return a.delta < b.delta }
+                return a.entry.id < b.entry.id
+            }
+            .map { ($0.entry, $0.reason) }
+    }
+
+    public static func siblingComparisonNote(primary: MediaItem, sibling: SiblingAssetRef) -> String {
+        if primary.pixelWidth > 0, primary.pixelHeight > 0,
+           sibling.pixelWidth > 0, sibling.pixelHeight > 0,
+           (sibling.pixelWidth != primary.pixelWidth || sibling.pixelHeight != primary.pixelHeight) {
+            let sibMP = String(format: "%.1f", sibling.megapixels)
+            let priMP = String(format: "%.1f", primary.megapixels)
+            if !aspectRatiosMatch(w1: primary.pixelWidth, h1: primary.pixelHeight, w2: sibling.pixelWidth, h2: sibling.pixelHeight) {
+                return "Different crop & resolution (\(sibMP) MP vs \(priMP) MP) — may have different edits. Compare before deleting."
+            }
+            return "Different resolution (\(sibMP) MP vs \(priMP) MP) — may have different edits. Compare before deleting."
+        }
+        if primary.hasUserAdjustments != sibling.hasUserAdjustments {
+            return "Edit state differs — compare before deleting."
+        }
+        let deltaLabel: String = {
+            if let pDate = primary.creationDate, let sDate = sibling.creationDate {
+                let dt = Int(abs(pDate.timeIntervalSince(sDate)).rounded())
+                if dt > 0 { return " (\(dt)s apart)" }
+            }
+            return ""
+        }()
+        if sibling.matchReason == "derived_export" {
+            return "Derived export match\(deltaLabel) — compare before deleting."
+        }
+        if !deltaLabel.isEmpty {
+            return "Same stem\(deltaLabel) — compare before deleting."
+        }
+        return "Same stem & capture time — compare before deleting."
+    }
 }

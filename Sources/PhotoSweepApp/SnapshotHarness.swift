@@ -151,7 +151,19 @@ enum SnapshotHarness {
             render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("14_multi_select_batch_1440x900.png"))
         }
 
-        print("Rendered 14 snapshots to \(outputDirectory.path)")
+        // 15. Sibling Version Side-by-Side Loupe Compare (1440x900)
+        do {
+            let vm = makeVM()
+            vm.selectCategory(.largePhotos)
+            if let tiff = vm.filteredItems.first(where: { $0.id == "mock-lp-0" }),
+               let sib = tiff.relatedVersions.first {
+                vm.selectedItemId = tiff.id
+                vm.openSiblingCompare(sib)
+            }
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("15_sibling_compare_loupe_1440x900.png"))
+        }
+
+        print("Rendered 15 snapshots to \(outputDirectory.path)")
     }
 
     private static func render<V: View>(_ view: V, size: CGSize, to url: URL) {

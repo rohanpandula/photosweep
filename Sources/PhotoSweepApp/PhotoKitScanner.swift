@@ -670,6 +670,7 @@ public enum PhotoKitScanner {
 
             // Step 5: Measure Large Downscalable Photos (cache >= 10 MB or >= 24 MP && >= 8 MB)
             progress(ScanProgress(phase: "Measuring large photos", fraction: 0.70, detail: "Checking \(largePhotoCandidates.count) large photo candidates…"))
+            let siblingIndex = PairingEngine.SiblingIndex(entries: nonRawIndex)
             let lpStep = max(1, largePhotoCandidates.count / 25)
             for (idx, asset) in largePhotoCandidates.enumerated() {
                 autoreleasepool {
@@ -698,6 +699,43 @@ public enum PhotoKitScanner {
                     let extInfo = PhotoKitHelpers.extendedInfo(asset)
                     let nasURL = nasAvailable ? nasIndex.findBackup(filename: fname, creationDate: asset.creationDate, expectedBytes: bytes) : nil
                     let aiRec = lookupUnraidRecord(nasURL: nasURL, filename: fname, creationDate: asset.creationDate, expectedBytes: bytes)
+
+                    // Locate same-stem / derived-export sibling versions within ±120s (±5s for derived)
+                    let sibMatches = siblingIndex.matches(forId: aid, filename: fname, creationDate: asset.creationDate)
+                    var siblings: [SiblingAssetRef] = []
+                    for (entry, reason) in sibMatches {
+                        var sibBytes: Int64 = 0
+                        var sibName = entry.filename
+                        var sibUTI = entry.uti ?? "public.jpeg"
+                        if let sibAsset = assetById[entry.id] {
+                            let sRes = PHAssetResource.assetResources(for: sibAsset)
+                            if let sBest = sRes.first(where: { $0.type == .photo }) ?? sRes.first {
+                                sibBytes = PhotoKitHelpers.resourceByteSize(sBest)
+                                sibName = PhotoKitHelpers.resourceFilename(sBest)
+                                sibUTI = PhotoKitHelpers.resourceUTI(sBest)
+                            }
+                        }
+                        let sibNas = nasAvailable ? nasIndex.findBackup(filename: sibName, creationDate: entry.creationDate, expectedBytes: sibBytes) : nil
+                        siblings.append(SiblingAssetRef(
+                            id: entry.id,
+                            filename: sibName,
+                            uti: sibUTI,
+                            bytes: sibBytes,
+                            pixelWidth: entry.pixelWidth,
+                            pixelHeight: entry.pixelHeight,
+                            creationDate: entry.creationDate,
+                            hasUserAdjustments: entry.hasUserAdjustments,
+                            isFavorite: entry.isFavorite,
+                            nasBackupPath: sibNas?.path,
+                            matchReason: reason
+                        ))
+                    }
+                    siblings.sort { a, b in
+                        let aComp = PairingEngine.isCompressedPhotoUTI(a.uti, filename: a.filename)
+                        let bComp = PairingEngine.isCompressedPhotoUTI(b.uti, filename: b.filename)
+                        if aComp != bComp { return aComp }
+                        return a.bytes < b.bytes
+                    }
 
                     items.append(MediaItem(
                         id: aid,
@@ -728,7 +766,8 @@ public enum PhotoKitScanner {
                         nasBackupVerified: nasURL != nil,
                         nasSha256: aiRec?.sha256,
                         unraidQualityScore: aiRec?.qualityScore,
-                        unraidNearDupGroupId: aiRec?.nearDupGroupId
+                        unraidNearDupGroupId: aiRec?.nearDupGroupId,
+                        siblingVersions: siblings.isEmpty ? nil : siblings
                     ))
                 }
                 if idx % lpStep == 0 {

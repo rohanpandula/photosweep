@@ -525,6 +525,10 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     public var unraidQualityScore: Double?
     public var unraidNearDupGroupId: String?
 
+    // Optional file provenance & same-stem sibling versions (backward-compatible Codable)
+    public var provenance: ImageProvenance?
+    public var siblingVersions: [SiblingAssetRef]?
+
     public init(
         id: String,
         category: CleanupCategory,
@@ -580,7 +584,9 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         companionNasBackupPath: String? = nil,
         nasSha256: String? = nil,
         unraidQualityScore: Double? = nil,
-        unraidNearDupGroupId: String? = nil
+        unraidNearDupGroupId: String? = nil,
+        provenance: ImageProvenance? = nil,
+        siblingVersions: [SiblingAssetRef]? = nil
     ) {
         self.id = id
         self.category = category
@@ -644,6 +650,12 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         self.nasSha256 = nasSha256
         self.unraidQualityScore = unraidQualityScore
         self.unraidNearDupGroupId = unraidNearDupGroupId
+        self.provenance = provenance
+        self.siblingVersions = siblingVersions
+    }
+
+    public var relatedVersions: [SiblingAssetRef] {
+        siblingVersions ?? []
     }
 
     public var companionNasBackedUp: Bool {

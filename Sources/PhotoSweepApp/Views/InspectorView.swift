@@ -124,6 +124,118 @@ struct InspectorView: View {
                     .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.card))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder((item.allResourcesNasVerified ? Darkroom.nas : Darkroom.warning).opacity(0.28), lineWidth: 0.75))
 
+                    // File Provenance Card (bit depth, compression, software, uncompressed byte math)
+                    if let prov = vm.provenance(for: item),
+                       !prov.summaryBadges.isEmpty || prov.colorProfile != nil {
+                        let isUncompressed = prov.compression == "Uncompressed"
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.text.magnifyingglass")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(isUncompressed ? Darkroom.warning : Darkroom.textSecondary)
+                                Text("File Provenance")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(isUncompressed ? Darkroom.warning : Darkroom.textPrimary)
+                                Spacer()
+                                if let src = prov.source {
+                                    Text(src)
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(Darkroom.textTertiary)
+                                }
+                            }
+                            if !prov.summaryBadges.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 4) {
+                                        if let channels = prov.channelSummary {
+                                            PillBadge(text: channels, color: Darkroom.downscale)
+                                        }
+                                        if let comp = prov.compression {
+                                            PillBadge(text: comp, color: comp == "Uncompressed" ? Darkroom.warning : Darkroom.textSecondary)
+                                        }
+                                    }
+                                    if let sw = prov.shortSoftware {
+                                        PillBadge(text: sw, color: Darkroom.textSecondary)
+                                    }
+                                }
+                            }
+                            if let explain = prov.sizeExplanation(width: item.pixelWidth, height: item.pixelHeight, bytes: item.primaryBytes) {
+                                Text(explain)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(Darkroom.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(isUncompressed ? Darkroom.warning.opacity(0.06) : Darkroom.card))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder((isUncompressed ? Darkroom.warning : Darkroom.border).opacity(isUncompressed ? 0.32 : 1.0), lineWidth: 0.75))
+                    }
+
+                    // Other Versions in Library Card (same-stem / derived-export siblings)
+                    let siblings = vm.siblings(for: item)
+                    if !siblings.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "square.on.square")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Darkroom.stripRaw)
+                                Text(siblings.count == 1 ? "Other Version in Library" : "Other Versions in Library (\(siblings.count))")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(Darkroom.stripRaw)
+                            }
+                            ForEach(Array(siblings.prefix(3))) { sib in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(sib.filename)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(Darkroom.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .help(sib.filename)
+                                    HStack(spacing: 5) {
+                                        Text("\(sib.fileExtension) · \(String(format: "%.1f", sib.megapixels)) MP · \(ByteFmt.compact(sib.bytes))")
+                                            .font(.system(size: 10).monospacedDigit())
+                                            .foregroundStyle(Darkroom.textSecondary)
+                                        if sib.isFavorite {
+                                            Image(systemName: "heart.fill")
+                                                .font(.system(size: 8.5))
+                                                .foregroundStyle(.pink)
+                                        }
+                                        if sib.hasUserAdjustments {
+                                            Text("Edited")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(Darkroom.warning)
+                                        }
+                                    }
+                                    Text(PairingEngine.siblingComparisonNote(primary: item, sibling: sib))
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Darkroom.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if vm.activeCompareSibling?.id == sib.id {
+                                        PillBadge(text: "Comparing in Loupe", color: Darkroom.keep)
+                                    } else {
+                                        Button("Compare Side by Side") {
+                                            vm.openSiblingCompare(sib)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                                if sib.id != siblings.prefix(3).last?.id {
+                                    Divider().overlay(Darkroom.border)
+                                }
+                            }
+                            if siblings.count > 3 {
+                                Text("+ \(siblings.count - 3) more")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Darkroom.textTertiary)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.stripRaw.opacity(0.07)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Darkroom.stripRaw.opacity(0.32), lineWidth: 0.75))
+                    }
+
                     // Guardrails
                     if !item.guardrailWarnings.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -164,6 +276,9 @@ struct InspectorView: View {
                             .tracking(0.7)
                             .foregroundStyle(Darkroom.textTertiary)
                         specRow("Format", item.fileExtension)
+                        if let profile = vm.provenance(for: item)?.colorProfile {
+                            specRow("Color Profile", profile)
+                        }
                         if item.pixelWidth > 0 {
                             specRow("Dimensions", "\(item.pixelWidth) × \(item.pixelHeight) (\(String(format: "%.1f", item.megapixels)) MP)")
                         }

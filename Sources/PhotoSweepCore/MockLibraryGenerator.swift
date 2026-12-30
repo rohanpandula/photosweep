@@ -231,11 +231,34 @@ public enum MockLibraryGenerator {
                 filename: "2026-07-04_Hasselblad_DrumScan_Panorama_16bit.TIFF",
                 uti: "public.tiff",
                 creationDate: date(2026, 7, 4, 19, 10, 0),
-                pixelWidth: 14200, pixelHeight: 9400,
+                pixelWidth: 12000, pixelHeight: 8500,
                 totalBytes: 612_000_000, primaryBytes: 612_000_000,
                 albums: [albFilm],
                 nasBackupPath: "/Volumes/Media/Photos/2026/07/04/DrumScan_0001.TIFF",
-                nasBackupVerified: true
+                nasBackupVerified: true,
+                provenance: ImageProvenance(
+                    bitDepth: 16,
+                    colorModel: "RGB",
+                    compression: "Uncompressed",
+                    software: "Adobe Photoshop Lightroom Classic 16.0.1 (Macintosh)",
+                    colorProfile: "Display P3",
+                    source: "NAS"
+                ),
+                siblingVersions: [
+                    SiblingAssetRef(
+                        id: "mock-lp-0-sib-jpg",
+                        filename: "2026-07-04_Hasselblad_DrumScan_Panorama_16bit.JPG",
+                        uti: "public.jpeg",
+                        bytes: 5_200_000,
+                        pixelWidth: 6000,
+                        pixelHeight: 4000,
+                        creationDate: date(2026, 7, 4, 19, 10, 0),
+                        hasUserAdjustments: true,
+                        isFavorite: true,
+                        nasBackupPath: "/Volumes/Media/Photos/2026/07/04/DrumScan_0001.JPG",
+                        matchReason: "same_stem_time"
+                    )
+                ]
             ),
             MediaItem(
                 id: "mock-lp-1",
@@ -248,7 +271,15 @@ public enum MockLibraryGenerator {
                 totalBytes: 134_500_000, primaryBytes: 134_500_000,
                 albums: [albFilm],
                 nasBackupPath: "/Volumes/Media/Photos/2026/06/23/Scan_0002.TIF",
-                nasBackupVerified: true
+                nasBackupVerified: true,
+                provenance: ImageProvenance(
+                    bitDepth: 16,
+                    colorModel: "RGB",
+                    compression: "LZW",
+                    software: "SilverFast Ai Studio 9",
+                    colorProfile: "Adobe RGB (1998)",
+                    source: "NAS"
+                )
             ),
             MediaItem(
                 id: "mock-lp-2",
