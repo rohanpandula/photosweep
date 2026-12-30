@@ -58,6 +58,7 @@ struct ShortcutsSheet: View {
                         shortcutRow(["/"], "Focus search box", alias: "⌘F")
                         shortcutRow(["I"], "Toggle Inspector", alias: "⌘I")
                         shortcutRow(["⌘↩"], "Open Review & Apply sheet")
+                        shortcutRow(["⌘A"], "Select all visible items", alias: "⌘/⇧Click")
                         shortcutRow(["Esc"], "Blur search / Close / Grid")
                         shortcutRow(["?"], "Toggle this cheat sheet")
                     }

@@ -140,7 +140,18 @@ enum SnapshotHarness {
             render(playerView, size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("13_video_loupe_player_1440x900.png"))
         }
 
-        print("Rendered 13 snapshots to \(outputDirectory.path)")
+        // 14. Multi-Selection + Smart Batches (1440x900)
+        do {
+            let vm = makeVM()
+            vm.decisions.removeValue(forKey: "mock-lp-1")
+            vm.selectCategory(.largePhotos)
+            vm.viewMode = .grid
+            vm.selectedItemIds = ["mock-lp-0", "mock-lp-1", "mock-lp-2"]
+            vm.selectedItemId = "mock-lp-0"
+            render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("14_multi_select_batch_1440x900.png"))
+        }
+
+        print("Rendered 14 snapshots to \(outputDirectory.path)")
     }
 
     private static func render<V: View>(_ view: V, size: CGSize, to url: URL) {

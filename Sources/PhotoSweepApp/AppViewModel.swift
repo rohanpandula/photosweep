@@ -68,6 +68,9 @@ public final class AppViewModel: ObservableObject {
     @Published public var selectedItemId: String? {
         didSet { scheduleSessionSave() }
     }
+    @Published public var selectedItemIds: Set<String> = []
+    public var selectionAnchorId: String? = nil
+    private var selectionExplicitlyCleared: Bool = false
     @Published public var selectedBurstFrameId: String?
     @Published public var viewMode: ViewMode = .grid
     @Published public var autoAdvance: Bool = true
@@ -134,6 +137,9 @@ public final class AppViewModel: ObservableObject {
     private var queueRevision: Int = 1
     private var cachedQueueRevision: Int = -1
     private var cachedQueueSummary = QueueSummary()
+    private var cachedSmartBatchFilterRev: Int = -1
+    private var cachedSmartBatchQueueRev: Int = -1
+    private var cachedSmartBatches: [SmartBatchSuggestion] = []
 
     public init(demoMode: Bool = false, storeDirectory: URL? = nil) {
         self.demoMode = demoMode
@@ -272,6 +278,49 @@ public final class AppViewModel: ObservableObject {
         return list.first(where: { $0.id == id }) ?? list.first
     }
 
+    public var selectedItems: [MediaItem] {
+        if selectionExplicitlyCleared {
+            return []
+        }
+        let list = filteredItems
+        if !selectedItemIds.isEmpty {
+            let matches = list.filter { selectedItemIds.contains($0.id) }
+            if !matches.isEmpty {
+                return matches
+            }
+        }
+        return selectedItem.map { [$0] } ?? []
+    }
+
+    public var smartBatches: [SmartBatchSuggestion] {
+        if cachedSmartBatchFilterRev != filterRevision || cachedSmartBatchQueueRev != queueRevision {
+            cachedSmartBatches = SmartBatchEngine.suggestBatches(
+                items: filteredItems,
+                category: criteria.category,
+                decisions: decisions,
+                burstKeeperIds: burstKeeperIds,
+                preset: downscalePreset,
+                videoPreset: executionOptions.videoTranscodePreset
+            )
+            cachedSmartBatchFilterRev = filterRevision
+            cachedSmartBatchQueueRev = queueRevision
+        }
+        return cachedSmartBatches
+    }
+
+    private func focusSingleItem(_ id: String?, burstFrameId: String? = nil) {
+        selectedItemId = id
+        if let id {
+            selectedItemIds = [id]
+            selectionAnchorId = id
+            selectionExplicitlyCleared = false
+        } else {
+            selectedItemIds.removeAll()
+            selectionAnchorId = nil
+        }
+        selectedBurstFrameId = burstFrameId
+    }
+
     public var breakdowns: (byExtension: [BreakdownBucket], byYear: [BreakdownBucket], byAlbum: [BreakdownBucket]) {
         ensureFilterCache()
         return cachedBreakdowns
@@ -379,8 +428,168 @@ public final class AppViewModel: ObservableObject {
             criteria.sortOption = .largestFirst
         }
         let first = filteredItems.first
-        selectedItemId = first?.id
-        selectedBurstFrameId = first?.burstFrames.first?.id
+        selectionExplicitlyCleared = false
+        focusSingleItem(first?.id, burstFrameId: first?.burstFrames.first?.id)
+    }
+
+    // MARK: - Multi-Selection & Smart Batches
+
+    public func handleCardClick(itemId: String, commandHeld: Bool, shiftHeld: Bool) {
+        let list = filteredItems
+        selectionExplicitlyCleared = false
+        if shiftHeld {
+            let anchorId = selectionAnchorId ?? selectedItemId ?? itemId
+            if let aIdx = list.firstIndex(where: { $0.id == anchorId }),
+               let bIdx = list.firstIndex(where: { $0.id == itemId }) {
+                let rangeIds = Set(list[min(aIdx, bIdx)...max(aIdx, bIdx)].map(\.id))
+                selectedItemIds = commandHeld ? selectedItemIds.union(rangeIds) : rangeIds
+            } else {
+                selectedItemIds = [itemId]
+                selectionAnchorId = itemId
+            }
+            selectedItemId = itemId
+            selectedBurstFrameId = list.first(where: { $0.id == itemId })?.burstFrames.first?.id
+            return
+        }
+        if commandHeld {
+            toggleItemSelection(itemId)
+            return
+        }
+        focusSingleItem(itemId, burstFrameId: list.first(where: { $0.id == itemId })?.burstFrames.first?.id)
+    }
+
+    public func toggleItemSelection(_ itemId: String) {
+        if selectedItemIds.isEmpty, !selectionExplicitlyCleared,
+           let existing = selectedItemId, filteredItems.contains(where: { $0.id == existing }) {
+            selectedItemIds.insert(existing)
+        }
+        if selectedItemIds.contains(itemId) {
+            selectedItemIds.remove(itemId)
+            if selectedItemIds.isEmpty {
+                selectedItemId = nil
+                selectionAnchorId = nil
+                selectionExplicitlyCleared = true
+                return
+            }
+            if selectedItemId == itemId {
+                selectedItemId = filteredItems.first(where: { selectedItemIds.contains($0.id) })?.id
+            }
+        } else {
+            selectedItemIds.insert(itemId)
+            selectedItemId = itemId
+            selectionExplicitlyCleared = false
+        }
+        selectionAnchorId = itemId
+        selectedBurstFrameId = filteredItems.first(where: { $0.id == selectedItemId })?.burstFrames.first?.id
+    }
+
+    public func selectAllVisible() {
+        let list = filteredItems
+        guard !list.isEmpty else { return }
+        selectionExplicitlyCleared = false
+        selectedItemIds = Set(list.map(\.id))
+        if selectedItemId == nil || !selectedItemIds.contains(selectedItemId!) {
+            selectedItemId = list.first?.id
+        }
+        selectionAnchorId = list.first?.id
+        showToast("Selected \(list.count) visible item(s).")
+    }
+
+    public func clearMultiSelection() {
+        selectionExplicitlyCleared = false
+        if let sid = selectedItemId, filteredItems.contains(where: { $0.id == sid }) {
+            focusSingleItem(sid, burstFrameId: filteredItems.first(where: { $0.id == sid })?.burstFrames.first?.id)
+        } else if let first = filteredItems.first {
+            focusSingleItem(first.id, burstFrameId: first.burstFrames.first?.id)
+        } else {
+            focusSingleItem(nil)
+        }
+    }
+
+    public func selectSmartBatch(_ batch: SmartBatchSuggestion) {
+        if criteria.category != batch.category {
+            selectCategory(batch.category)
+        }
+        viewMode = .grid
+        selectionExplicitlyCleared = false
+        let wanted = Set(batch.itemIds)
+        selectedItemIds = wanted
+        selectedItemId = batch.itemIds.first
+        selectionAnchorId = batch.itemIds.first
+        selectedBurstFrameId = allItems.first(where: { $0.id == batch.itemIds.first })?.burstFrames.first?.id
+        showToast("Selected \(batch.itemIds.count) item(s) from \(batch.title) — press F / D / H / R / X or pick an action.")
+    }
+
+    public func setDecisionForItems(_ decision: CullDecision, itemIds: [String], toastLabel: String? = nil) {
+        guard !isApplying, !itemIds.isEmpty else { return }
+        let byId = Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) })
+        var nextDecisions = decisions
+        var nextKeepers = burstKeeperIds
+        var keepersChanged = false
+        var backup: [(String, CullDecision?)] = []
+        var keeperBackup: [(String, Set<String>?)] = []
+        var applied = 0
+        var skipped = 0
+
+        for id in itemIds {
+            guard let item = byId[id] else {
+                skipped += 1
+                continue
+            }
+            let valid: Bool = {
+                switch decision {
+                case .undecided, .keep, .delete, .archiveAndDelete, .archiveOnly, .stageAlbum:
+                    return true
+                case .stripRaw:
+                    return item.category == .rawPlusJpeg
+                case .downscale:
+                    return item.category == .largePhotos || item.category == .standaloneRaw
+                case .transcodeVideo:
+                    return item.category == .hugeVideos && !item.isProtectedVideoSubtypeForTranscode
+                case .keepBestDeleteRest:
+                    return item.category == .bursts
+                }
+            }()
+            guard valid else {
+                skipped += 1
+                continue
+            }
+            backup.append((id, nextDecisions[id]))
+            if decision == .undecided {
+                nextDecisions.removeValue(forKey: id)
+            } else {
+                nextDecisions[id] = decision
+                if decision == .keepBestDeleteRest && item.category == .bursts && nextKeepers[id] == nil {
+                    keeperBackup.append((id, nil))
+                    nextKeepers[id] = effectiveKeeperIds(for: item)
+                    keepersChanged = true
+                }
+            }
+            applied += 1
+        }
+
+        guard applied > 0 else {
+            showToast("No selected items support that action.")
+            return
+        }
+        undoStack.append(UndoEntry(
+            itemId: "",
+            previousDecision: nil,
+            previousKeepers: nil,
+            previousSelectedBurstFrameId: nil,
+            bulkRestore: backup,
+            bulkKeeperRestore: keeperBackup.isEmpty ? nil : keeperBackup
+        ))
+        // Publish each dictionary ONCE per batch to avoid O(N^2) cache/session work
+        decisions = nextDecisions
+        if keepersChanged {
+            burstKeeperIds = nextKeepers
+        }
+        lastReceipt = nil
+        let verb = decision == .undecided ? "Cleared" : "Queued \(decision.shortLabel) on"
+        let prefix = toastLabel.map { "\($0): " } ?? ""
+        let skipSuffix = skipped > 0 ? " (\(skipped) skipped)" : ""
+        showToast("\(prefix)\(verb) \(applied) item(s)\(skipSuffix) · ⌘Z to undo")
     }
 
     public func requestAuthAndScan() {
@@ -470,6 +679,7 @@ public final class AppViewModel: ObservableObject {
         for burstId in toInvalidate {
             if decisions.removeValue(forKey: burstId) != nil { invalidated += 1 }
             burstKeeperIds.removeValue(forKey: burstId)
+            selectedItemIds.remove(burstId)
         }
         if !toInvalidate.isEmpty {
             undoStack.removeAll { entry in
@@ -538,14 +748,11 @@ public final class AppViewModel: ObservableObject {
         let shouldAdvance = advanceIfAppropriate && autoAdvance && decision != .undecided
         if shouldAdvance || !postList.contains(where: { $0.id == selectedItemId }) {
             if let succ = desiredSuccessorId, let match = postList.first(where: { $0.id == succ }) {
-                selectedItemId = match.id
-                selectedBurstFrameId = match.burstFrames.first?.id
+                focusSingleItem(match.id, burstFrameId: match.burstFrames.first?.id)
             } else if let first = postList.first {
-                selectedItemId = first.id
-                selectedBurstFrameId = first.burstFrames.first?.id
+                focusSingleItem(first.id, burstFrameId: first.burstFrames.first?.id)
             } else {
-                selectedItemId = nil
-                selectedBurstFrameId = nil
+                focusSingleItem(nil)
             }
         } else if target.category == .bursts, let fid = selectedBurstFrameId,
                   !target.burstFrames.contains(where: { $0.id == fid }) {
@@ -588,14 +795,18 @@ public final class AppViewModel: ObservableObject {
         }
         let action = quickQueueAction
         let actionLabel = quickQueueActionLabel
+        var nextDecisions = decisions
+        var nextKeepers = burstKeeperIds
+        var keepersChanged = false
         var backup: [(String, CullDecision?)] = []
         var keeperBackup: [(String, Set<String>?)] = []
         for item in slice {
             backup.append((item.id, nil))
-            decisions[item.id] = action
-            if action == .keepBestDeleteRest && item.category == .bursts && burstKeeperIds[item.id] == nil {
+            nextDecisions[item.id] = action
+            if action == .keepBestDeleteRest && item.category == .bursts && nextKeepers[item.id] == nil {
                 keeperBackup.append((item.id, nil))
-                burstKeeperIds[item.id] = effectiveKeeperIds(for: item)
+                nextKeepers[item.id] = effectiveKeeperIds(for: item)
+                keepersChanged = true
             }
         }
         undoStack.append(UndoEntry(
@@ -606,6 +817,10 @@ public final class AppViewModel: ObservableObject {
             bulkRestore: backup,
             bulkKeeperRestore: keeperBackup.isEmpty ? nil : keeperBackup
         ))
+        decisions = nextDecisions
+        if keepersChanged {
+            burstKeeperIds = nextKeepers
+        }
         lastReceipt = nil
         showToast("Queued \(slice.count) undecided item(s): \(actionLabel).")
     }
@@ -650,17 +865,21 @@ public final class AppViewModel: ObservableObject {
         guard let last = undoStack.popLast() else { return }
         lastReceipt = nil
         if let bulk = last.bulkRestore {
+            var nextDecisions = decisions
             for (id, prev) in bulk {
-                if let prev { decisions[id] = prev } else { decisions.removeValue(forKey: id) }
+                if let prev { nextDecisions[id] = prev } else { nextDecisions.removeValue(forKey: id) }
             }
+            decisions = nextDecisions
             if let keeperBulk = last.bulkKeeperRestore {
+                var nextKeepers = burstKeeperIds
                 for (id, prevKeepers) in keeperBulk {
                     if let prevKeepers {
-                        burstKeeperIds[id] = prevKeepers
+                        nextKeepers[id] = prevKeepers
                     } else {
-                        burstKeeperIds.removeValue(forKey: id)
+                        nextKeepers.removeValue(forKey: id)
                     }
                 }
+                burstKeeperIds = nextKeepers
             }
             return
         }
@@ -676,17 +895,18 @@ public final class AppViewModel: ObservableObject {
         }
         // Only jump selection to undone item if it is visible in the current filtered view
         if let item = filteredItems.first(where: { $0.id == last.itemId }) {
-            selectedItemId = item.id
+            let fid: String?
             if item.category == .bursts {
                 if let prevFid = last.previousSelectedBurstFrameId,
                    item.burstFrames.contains(where: { $0.id == prevFid }) {
-                    selectedBurstFrameId = prevFid
+                    fid = prevFid
                 } else {
-                    selectedBurstFrameId = item.burstFrames.first?.id
+                    fid = item.burstFrames.first?.id
                 }
             } else {
-                selectedBurstFrameId = nil
+                fid = nil
             }
+            focusSingleItem(item.id, burstFrameId: fid)
         }
     }
 
@@ -695,8 +915,7 @@ public final class AppViewModel: ObservableObject {
         guard !list.isEmpty else { return }
         let currentIdx = list.firstIndex(where: { $0.id == selectedItemId }) ?? 0
         let nextIdx = max(0, min(list.count - 1, currentIdx + offset))
-        selectedItemId = list[nextIdx].id
-        selectedBurstFrameId = list[nextIdx].burstFrames.first?.id
+        focusSingleItem(list[nextIdx].id, burstFrameId: list[nextIdx].burstFrames.first?.id)
     }
 
     public func jumpToNextUndecided() {
@@ -705,16 +924,14 @@ public final class AppViewModel: ObservableObject {
         let start = list.firstIndex(where: { $0.id == selectedItemId }).map { $0 + 1 } ?? 0
         if start < list.count {
             for item in list[start...] where effectiveDecision(for: item) == .undecided {
-                selectedItemId = item.id
-                selectedBurstFrameId = item.burstFrames.first?.id
+                focusSingleItem(item.id, burstFrameId: item.burstFrames.first?.id)
                 return
             }
         }
         // Wrap around from beginning
         if start > 0 {
             for item in list[..<min(start, list.count)] where effectiveDecision(for: item) == .undecided {
-                selectedItemId = item.id
-                selectedBurstFrameId = item.burstFrames.first?.id
+                focusSingleItem(item.id, burstFrameId: item.burstFrames.first?.id)
                 return
             }
         }
@@ -838,10 +1055,11 @@ public final class AppViewModel: ObservableObject {
                 if !demoMode {
                     try? receiptStore.saveAuditCache(snap)
                 }
-                if let sel = selectedItemId, !remaining.contains(where: { $0.id == sel }) {
+                let remainingIds = Set(remaining.map(\.id))
+                selectedItemIds.formIntersection(remainingIds)
+                if let sel = selectedItemId, !remainingIds.contains(sel) {
                     let first = filteredItems.first
-                    selectedItemId = first?.id
-                    selectedBurstFrameId = first?.burstFrames.first?.id
+                    focusSingleItem(first?.id, burstFrameId: first?.burstFrames.first?.id)
                 }
             }
         }

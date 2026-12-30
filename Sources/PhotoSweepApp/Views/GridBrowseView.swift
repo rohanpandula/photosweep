@@ -1,3 +1,4 @@
+import AppKit
 import PhotoSweepCore
 import SwiftUI
 
@@ -9,10 +10,17 @@ struct GridBrowseView: View {
     ]
 
     var body: some View {
+        let selectedIds = Set(vm.selectedItems.map(\.id))
+        let multiActive = selectedIds.count > 1
         VStack(spacing: 0) {
             filterStrip
             Divider().overlay(Darkroom.border)
             breakdownStrip
+            smartBatchStrip
+            if multiActive {
+                Divider().overlay(Darkroom.borderStrong)
+                selectionBatchBar(items: vm.selectedItems)
+            }
             if vm.filteredItems.isEmpty {
                 emptyState
             } else {
@@ -21,19 +29,24 @@ struct GridBrowseView: View {
                         ForEach(vm.filteredItems) { item in
                             MediaCardView(
                                 item: item,
-                                isSelected: vm.selectedItemId == item.id,
+                                isSelected: selectedIds.contains(item.id),
+                                isMultiSelectActive: multiActive,
                                 decision: vm.effectiveDecision(for: item),
                                 burstDeleteFrameCount: item.category == .bursts
                                     ? item.burstFrames.count - vm.effectiveKeeperIds(for: item).count
                                     : 0,
                                 preset: vm.downscalePreset,
                                 demoMode: vm.demoMode,
-                                onSelect: {
-                                    vm.selectedItemId = item.id
-                                    vm.selectedBurstFrameId = item.burstFrames.first?.id
+                                onTap: { cmdHeld, shiftHeld in
+                                    vm.handleCardClick(itemId: item.id, commandHeld: cmdHeld, shiftHeld: shiftHeld)
+                                },
+                                onToggleSelect: {
+                                    vm.toggleItemSelection(item.id)
                                 },
                                 onDoubleClick: {
                                     vm.selectedItemId = item.id
+                                    vm.selectedItemIds = [item.id]
+                                    vm.selectionAnchorId = item.id
                                     vm.selectedBurstFrameId = item.burstFrames.first?.id
                                     vm.viewMode = .loupe
                                 },
@@ -48,6 +61,181 @@ struct GridBrowseView: View {
             }
         }
         .background(Darkroom.canvas)
+    }
+
+    private var smartBatchStrip: some View {
+        let batches = vm.smartBatches
+        return Group {
+            if !batches.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    Divider().overlay(Darkroom.border)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            Text("SUGGESTED\nBATCHES")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .tracking(0.6)
+                                .foregroundStyle(Darkroom.textTertiary)
+                                .multilineTextAlignment(.leading)
+                                .padding(.trailing, 2)
+
+                            ForEach(batches) { batch in
+                                let accent = batchAccent(batch.suggestedDecision)
+                                HStack(spacing: 10) {
+                                    Image(systemName: batch.icon)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(accent)
+                                        .frame(width: 24, height: 24)
+                                        .background(RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.14)))
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(batch.title)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(Darkroom.textPrimary)
+                                                .lineLimit(1)
+                                            PillBadge(
+                                                text: "~\(ByteFmt.compact(batch.estimatedReclaimBytes))",
+                                                color: accent
+                                            )
+                                        }
+                                        Text(batch.subtitle)
+                                            .font(.system(size: 9.5).monospacedDigit())
+                                            .foregroundStyle(Darkroom.textSecondary)
+                                            .lineLimit(1)
+                                    }
+
+                                    HStack(spacing: 4) {
+                                        Button("Select") {
+                                            vm.selectSmartBatch(batch)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+
+                                        Button(batch.actionLabel) {
+                                            vm.setDecisionForItems(
+                                                batch.suggestedDecision,
+                                                itemIds: batch.itemIds,
+                                                toastLabel: batch.title
+                                            )
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(accent)
+                                        .foregroundStyle(.black)
+                                        .controlSize(.mini)
+                                    }
+                                    .fixedSize()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.card))
+                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent.opacity(0.32), lineWidth: 0.85))
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                    }
+                    .background(Darkroom.sidebar.opacity(0.42))
+                }
+            }
+        }
+    }
+
+    private func selectionBatchBar(items: [MediaItem]) -> some View {
+        let total = items.reduce(Int64(0)) { $0 + $1.totalBytes }
+        let ids = items.map(\.id)
+        let cat = vm.criteria.category
+        let hasTranscodable = items.contains { $0.category == .hugeVideos && !$0.isProtectedVideoSubtypeForTranscode }
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Darkroom.stripRaw)
+                    Text("\(items.count) selected")
+                        .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(Darkroom.textPrimary)
+                    Text("· \(ByteFmt.compact(total))")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Darkroom.textSecondary)
+                }
+
+                Button("All (⌘A)") { vm.selectAllVisible() }
+                    .buttonStyle(.bordered).controlSize(.mini)
+                Button("Clear (Esc)") { vm.clearMultiSelection() }
+                    .buttonStyle(.bordered).controlSize(.mini)
+
+                Divider().frame(height: 14).overlay(Darkroom.borderStrong)
+
+                batchActionPill("Keep", key: "F", color: Darkroom.keep) {
+                    vm.setDecisionForItems(.keep, itemIds: ids)
+                }
+                if cat == .rawPlusJpeg {
+                    batchActionPill("Strip RAW", key: "D", color: Darkroom.stripRaw) {
+                        vm.setDecisionForItems(.stripRaw, itemIds: ids)
+                    }
+                } else if cat == .largePhotos {
+                    batchActionPill("Downscale", key: "D", color: Darkroom.downscale) {
+                        vm.setDecisionForItems(.downscale, itemIds: ids)
+                    }
+                } else if cat == .standaloneRaw {
+                    batchActionPill("Convert", key: "D", color: Darkroom.rawOnly) {
+                        vm.setDecisionForItems(.downscale, itemIds: ids)
+                    }
+                } else if cat == .bursts {
+                    batchActionPill("Keep Best", key: "D", color: Darkroom.stage) {
+                        vm.setDecisionForItems(.keepBestDeleteRest, itemIds: ids)
+                    }
+                } else if cat == .hugeVideos && hasTranscodable {
+                    batchActionPill("HEVC", key: "H", color: Darkroom.downscale) {
+                        vm.setDecisionForItems(.transcodeVideo, itemIds: ids)
+                    }
+                }
+                batchActionPill("Move+Del", key: "R", color: Darkroom.moveAndDelete) {
+                    vm.setDecisionForItems(.archiveAndDelete, itemIds: ids)
+                }
+                batchActionPill("Delete", key: "X", color: Darkroom.delete) {
+                    vm.setDecisionForItems(.delete, itemIds: ids)
+                }
+                batchActionPill("Stage", key: "S", color: Darkroom.stage) {
+                    vm.setDecisionForItems(.stageAlbum, itemIds: ids)
+                }
+                batchActionPill("Clear", key: "E", color: Darkroom.textSecondary) {
+                    vm.setDecisionForItems(.undecided, itemIds: ids)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+        }
+        .background(Darkroom.stripRaw.opacity(0.08))
+    }
+
+    private func batchAccent(_ decision: CullDecision) -> Color {
+        if decision == .downscale && vm.criteria.category == .standaloneRaw {
+            return Darkroom.rawOnly
+        }
+        return Darkroom.color(for: decision)
+    }
+
+    private func batchActionPill(_ title: String, key: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(key)
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 3.5)
+                    .padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.14)))
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(color.opacity(0.14)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(color.opacity(0.35), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 
     private var filterStrip: some View {
@@ -296,16 +484,19 @@ struct GridBrowseView: View {
 struct MediaCardView: View {
     let item: MediaItem
     let isSelected: Bool
+    let isMultiSelectActive: Bool
     let decision: CullDecision
     let burstDeleteFrameCount: Int
     let preset: DownscalePreset
     let demoMode: Bool
-    let onSelect: () -> Void
+    let onTap: (Bool, Bool) -> Void
+    let onToggleSelect: () -> Void
     let onDoubleClick: () -> Void
     let onAction: (CullDecision) -> Void
 
     var body: some View {
         let accentColor: Color = {
+            if isMultiSelectActive && isSelected { return Darkroom.stripRaw }
             if decision == .undecided { return Darkroom.borderStrong }
             if decision == .downscale && item.category == .standaloneRaw { return Darkroom.rawOnly }
             return Darkroom.color(for: decision)
@@ -327,6 +518,16 @@ struct MediaCardView: View {
                 // Top-left & top-right overlays
                 VStack {
                     HStack(spacing: 4) {
+                        Button(action: onToggleSelect) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(isSelected ? Darkroom.stripRaw : Color.white.opacity(0.75))
+                                .padding(2)
+                                .background(Circle().fill(Color.black.opacity(0.58)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Toggle selection (⌘+Click / ⇧+Click range)")
+
                         formatBadge
                         if item.nasBackupVerified {
                             PillBadge(text: "NAS", color: Darkroom.nas, icon: "externaldrive.fill")
@@ -492,14 +693,20 @@ struct MediaCardView: View {
             }
             .padding(9)
         }
-        .background(RoundedRectangle(cornerRadius: 10).fill(Darkroom.card))
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(isMultiSelectActive && isSelected ? Darkroom.stripRaw.opacity(0.08) : Darkroom.card)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(isSelected ? accentColor : Darkroom.border, lineWidth: isSelected ? 2 : 1)
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onDoubleClick() }
-        .onTapGesture(count: 1) { onSelect() }
+        .onTapGesture(count: 1) {
+            let flags = NSEvent.modifierFlags
+            onTap(flags.contains(.command), flags.contains(.shift))
+        }
     }
 
     private var formatBadge: some View {

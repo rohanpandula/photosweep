@@ -6,7 +6,9 @@ struct InspectorView: View {
 
     var body: some View {
         ScrollView {
-            if let item = vm.selectedItem {
+            if vm.viewMode == .grid && vm.selectedItems.count > 1 {
+                multiSelectionInspector(items: vm.selectedItems)
+            } else if let item = vm.selectedItem {
                 let dec = vm.effectiveDecision(for: item)
                 VStack(alignment: .leading, spacing: 14) {
                     // Header
@@ -238,6 +240,154 @@ struct InspectorView: View {
         }
         .frame(minWidth: 244, idealWidth: 274, maxWidth: 325)
         .background(Darkroom.sidebar)
+    }
+
+    private func multiSelectionInspector(items: [MediaItem]) -> some View {
+        let total = items.reduce(Int64(0)) { $0 + $1.totalBytes }
+        let defaultReclaim = items.reduce(Int64(0)) { $0 + reclaimBytes(for: $1, decision: vm.effectiveDecision(for: $1)) }
+        let kept = max(Int64(0), total - defaultReclaim)
+        let nasCount = items.filter(\.allResourcesNasVerified).count
+        let guardedCount = items.filter { $0.hasUserAdjustments || $0.isFavorite || $0.isLivePhoto || $0.isSharedOrSynced }.count
+        let ids = items.map(\.id)
+        let cat = vm.criteria.category
+        let hasTranscodable = items.contains { $0.category == .hugeVideos && !$0.isProtectedVideoSubtypeForTranscode }
+        let extCounts = Dictionary(grouping: items, by: \.fileExtension)
+            .mapValues(\.count)
+            .sorted { $0.value > $1.value }
+            .prefix(4)
+            .map { "\($0.key) (\($0.value))" }
+            .joined(separator: ", ")
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("BATCH SELECTION")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(Darkroom.stripRaw)
+                Text("\(items.count) items selected")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Darkroom.textPrimary)
+                Text(extCounts)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Darkroom.textSecondary)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("TOTAL / EST. RECLAIM")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.7)
+                        .foregroundStyle(Darkroom.textTertiary)
+                    Spacer()
+                    Text(ByteFmt.string(total))
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(Darkroom.textPrimary)
+                }
+                SizeBreakdownBar(totalBytes: max(1, total), keepBytes: kept, reclaimColor: Darkroom.stripRaw, height: 7)
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Est. reclaimable")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Darkroom.textTertiary)
+                        Text(ByteFmt.string(defaultReclaim))
+                            .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                            .foregroundStyle(Darkroom.stripRaw)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("Kept / Est.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Darkroom.textTertiary)
+                        Text(ByteFmt.string(kept))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Darkroom.textSecondary)
+                    }
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Darkroom.card))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Darkroom.border, lineWidth: 0.75))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("SUMMARY")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundStyle(Darkroom.textTertiary)
+                specRow("NAS Match", "\(nasCount) / \(items.count)")
+                if guardedCount > 0 {
+                    specRow("Guarded", "\(guardedCount) (fav/edit/live)")
+                }
+                specRow("Formats", extCounts)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("BATCH DECISION")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundStyle(Darkroom.textTertiary)
+                batchDecisionBtn("Keep All (\(items.count))", color: Darkroom.keep, key: "F") {
+                    vm.setDecisionForItems(.keep, itemIds: ids)
+                }
+                if cat == .rawPlusJpeg {
+                    batchDecisionBtn("Strip RAWs (\(items.count))", color: Darkroom.stripRaw, key: "D") {
+                        vm.setDecisionForItems(.stripRaw, itemIds: ids)
+                    }
+                } else if cat == .largePhotos {
+                    batchDecisionBtn("Downscale → \(vm.downscalePreset.format.label)", color: Darkroom.downscale, key: "D") {
+                        vm.setDecisionForItems(.downscale, itemIds: ids)
+                    }
+                } else if cat == .standaloneRaw {
+                    batchDecisionBtn("Convert RAW → \(vm.downscalePreset.format.label)", color: Darkroom.rawOnly, key: "D") {
+                        vm.setDecisionForItems(.downscale, itemIds: ids)
+                    }
+                } else if cat == .bursts {
+                    batchDecisionBtn("Keep Best · Del Rest", color: Darkroom.stage, key: "D") {
+                        vm.setDecisionForItems(.keepBestDeleteRest, itemIds: ids)
+                    }
+                } else if cat == .hugeVideos && hasTranscodable {
+                    batchDecisionBtn("Transcode → HEVC", color: Darkroom.downscale, key: "H") {
+                        vm.setDecisionForItems(.transcodeVideo, itemIds: ids)
+                    }
+                }
+                batchDecisionBtn("Move & Delete All", color: Darkroom.moveAndDelete, key: "R") {
+                    vm.setDecisionForItems(.archiveAndDelete, itemIds: ids)
+                }
+                batchDecisionBtn("Delete All (\(items.count))", color: Darkroom.delete, key: "X") {
+                    vm.setDecisionForItems(.delete, itemIds: ids)
+                }
+                batchDecisionBtn("Stage All to Album", color: Darkroom.stage, key: "S") {
+                    vm.setDecisionForItems(.stageAlbum, itemIds: ids)
+                }
+                batchDecisionBtn("Clear Decisions", color: Darkroom.textSecondary, key: "E") {
+                    vm.setDecisionForItems(.undecided, itemIds: ids)
+                }
+            }
+
+            Button("Clear Selection (Esc)") {
+                vm.clearMultiSelection()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .frame(maxWidth: .infinity)
+        }
+        .padding(14)
+    }
+
+    private func batchDecisionBtn(_ title: String, color: Color, key: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(color)
+                Spacer()
+                KeyCap(text: key, subtle: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 7).fill(color.opacity(0.11)))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(color.opacity(0.28), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
     }
 
     private func nasHeading(item: MediaItem, isSep: Bool, fullyMatched: Bool) -> String {

@@ -225,6 +225,19 @@ public enum MockLibraryGenerator {
 
             // --- Large Downscalable Photos ---
             MediaItem(
+                id: "mock-lp-0",
+                category: .largePhotos,
+                primaryAssetId: "mock-lp-0",
+                filename: "2026-07-04_Hasselblad_DrumScan_Panorama_16bit.TIFF",
+                uti: "public.tiff",
+                creationDate: date(2026, 7, 4, 19, 10, 0),
+                pixelWidth: 14200, pixelHeight: 9400,
+                totalBytes: 612_000_000, primaryBytes: 612_000_000,
+                albums: [albFilm],
+                nasBackupPath: "/Volumes/Media/Photos/2026/07/04/DrumScan_0001.TIFF",
+                nasBackupVerified: true
+            ),
+            MediaItem(
                 id: "mock-lp-1",
                 category: .largePhotos,
                 primaryAssetId: "mock-lp-1",

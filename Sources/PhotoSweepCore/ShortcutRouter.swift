@@ -15,17 +15,20 @@ public struct ShortcutContext: Sendable, Equatable {
     public let category: CleanupCategory
     public let isModalOpen: Bool
     public let isEditingText: Bool
+    public let hasMultiSelection: Bool
 
     public init(
         isLoupe: Bool,
         category: CleanupCategory,
         isModalOpen: Bool = false,
-        isEditingText: Bool = false
+        isEditingText: Bool = false,
+        hasMultiSelection: Bool = false
     ) {
         self.isLoupe = isLoupe
         self.category = category
         self.isModalOpen = isModalOpen
         self.isEditingText = isEditingText
+        self.hasMultiSelection = hasMultiSelection
     }
 }
 
@@ -45,6 +48,7 @@ public enum ShortcutAction: Sendable, Equatable {
     case toggleInspector
     case openApplySheet
     case toggleShortcutsHelp
+    case selectAll
 }
 
 /// Pure, ergonomic keyboard router designed around zero wrist travel:
@@ -68,9 +72,9 @@ public enum ShortcutRouter {
         modifiers: ShortcutModifiers,
         context: ShortcutContext
     ) -> ShortcutAction? {
-        // Escape always works first: blur text -> close sheet -> exit Loupe to Grid
+        // Escape always works first: blur text -> close sheet -> clear multi-selection -> exit Loupe to Grid
         if keyCode == keyEscape {
-            if context.isEditingText || context.isModalOpen {
+            if context.isEditingText || context.isModalOpen || context.hasMultiSelection {
                 return .escape
             }
             return context.isLoupe ? .toggleViewMode : nil
@@ -95,6 +99,9 @@ public enum ShortcutRouter {
             }
             if lower == "i" && !context.isModalOpen {
                 return .toggleInspector
+            }
+            if lower == "a" && !shift && !context.isEditingText && !context.isModalOpen && !context.isLoupe {
+                return .selectAll
             }
             if !context.isModalOpen, let cat = categoryForDigit(lower) {
                 return .selectCategory(cat)

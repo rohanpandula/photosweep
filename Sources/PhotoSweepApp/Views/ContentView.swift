@@ -193,6 +193,7 @@ struct ContentView: View {
             hintItem("X", vm.criteria.category == .bursts ? "Del Burst" : "Delete")
             hintItem("S", "Stage")
             hintItem("Z", "Undo")
+            hintItem("⌘A", "Select All")
             hintItem("Space", "Loupe")
             hintItem("1–5", "Buckets")
             Spacer()
@@ -239,7 +240,8 @@ struct ContentView: View {
                 isLoupe: vm.viewMode == .loupe,
                 category: vm.criteria.category,
                 isModalOpen: isModal,
-                isEditingText: isEditing
+                isEditingText: isEditing,
+                hasMultiSelection: vm.viewMode == .grid && vm.selectedItems.count > 1
             )
             guard let action = ShortcutRouter.resolve(
                 keyCode: event.keyCode,
@@ -280,7 +282,11 @@ struct ContentView: View {
                 vm.showReceiptsSheet = false
             } else if vm.showApplySheet {
                 vm.showApplySheet = false
+            } else if vm.viewMode == .grid && vm.selectedItems.count > 1 {
+                vm.clearMultiSelection()
             }
+        case .selectAll:
+            vm.selectAllVisible()
         case .toggleViewMode:
             vm.viewMode = (vm.viewMode == .grid) ? .loupe : .grid
         case .toggleVideoPlayback:
@@ -338,6 +344,10 @@ struct ContentView: View {
     }
 
     private func applyHotkey(_ dec: CullDecision) {
+        if vm.viewMode == .grid && vm.selectedItems.count > 1 {
+            vm.setDecisionForItems(dec, itemIds: vm.selectedItems.map(\.id))
+            return
+        }
         guard let item = vm.selectedItem else { return }
         vm.setDecision(dec, for: item.id, advanceIfAppropriate: dec != .undecided)
     }
