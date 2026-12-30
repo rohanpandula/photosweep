@@ -8,6 +8,8 @@
     <string>PhotoSweep</string>
     <key>CFBundleExecutable</key>
     <string>PhotoSweepApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.photosweep.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

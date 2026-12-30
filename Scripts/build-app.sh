@@ -23,9 +23,13 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/PhotoSweepApp"
 chmod +x "$MACOS_DIR/PhotoSweepApp"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
+  cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
 
 echo "Signing PhotoSweep.app with stable ad-hoc identity..."
 codesign --force --deep --sign - --identifier "com.photosweep.app" "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
+touch "$APP_DIR"
 
 echo "Built and verified: $APP_DIR"
