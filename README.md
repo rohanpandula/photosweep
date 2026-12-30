@@ -1,4 +1,4 @@
-[![PhotoSweep showing smart batch suggestions, multi-selection controls, and a 612 MB uncompressed TIFF in Large Photos.](website/assets/shot-large-photos.png)](https://rohanpandula.github.io/photosweep/)
+[![PhotoSweep showing smart batch suggestions, File Provenance, Related Versions, a 612 MB uncompressed TIFF, and a live bottom-left RTX A4000 indexer progress bar.](website/assets/shot-large-photos.png)](https://rohanpandula.github.io/photosweep/)
 
 **PhotoSweep cleans oversized Apple Photos and iCloud Photos libraries on macOS without touching `Photos.sqlite`.** It groups RAW pairs, huge videos, uncompressed TIFFs, bursts, and standalone RAW files into five buckets, suggests safe batches, and verifies every archive export with SHA-256 before deleting anything.
 
@@ -33,7 +33,8 @@ The test cases behind these rules live in [`Tests/PhotoSweepCoreTests/SmartBatch
 
 - RAW + JPEG pairs handle both stacked single-asset pairs and separate files. For separate pairs, PhotoSweep syncs favorites, GPS, captions, keywords, ratings, and albums to the surviving JPEG before moving the RAW to Recently Deleted.
 - Huge videos sort by size, bitrate, duration, resolution, or date and play inline with AVKit. HDR, Dolby Vision, Cinematic, Slo-Mo, Spatial, Timelapse, and edited clips stay protected from automatic HEVC suggestions.
-- Large photos downscale through `ImageIO` with EXIF, GPS, upright orientation, and color profiles intact.
+- Large photos downscale through `ImageIO` with EXIF, GPS, upright orientation, and color profiles intact. The Inspector shows a **File Provenance** card with bit depth, color model, compression (such as `16-bit RGB` and `Uncompressed`), editor software tag, and color profile, so you can tell why a file is hundreds of megabytes before resizing it.
+- Related versions link nearby captures of the same shot (for example, a 612 MB TIFF and an edited JPEG) using a time-indexed sibling lookup. Click **Compare Side by Side** in the Inspector to inspect both versions together in the loupe before deleting either copy.
 - Bursts fold native Apple Bursts and camera rapid-fire sequences into one decision per group. Toggle individual keepers with `T` in the loupe before deciding on the whole burst.
 - Standalone RAW files (ProRAW DNG, Leica DNG, Sony ARW, Fuji RAF, Nikon NEF, and similar formats) convert to 16-bit Display P3 HEIC or JPEG through `CIRAWFilter`.
 
@@ -41,11 +42,11 @@ Multi-selection works in every grid: `⌘+Click` toggles items, `⇧+Click` sele
 
 <p align="center">
   <img src="website/assets/shot-raw-jpeg.png" width="32%" alt="RAW and JPEG pairs grid with savings bars and inspector">
-  <img src="website/assets/shot-loupe.png" width="32%" alt="Side-by-side loupe comparing a RAW file and its JPEG">
+  <img src="website/assets/shot-sibling-compare.png" width="32%" alt="Side-by-side sibling compare loupe with a 612 MB TIFF and its related JPEG">
   <img src="website/assets/shot-bursts.png" width="32%" alt="Burst loupe with frame-by-frame filmstrip">
 </p>
 
-<p align="center"><sub>Synthetic screenshots · <a href="website/assets/shot-videos.png">Huge videos</a> · <a href="website/assets/shot-batches.png">Large photos</a> · <a href="website/assets/shot-review.png">Review and apply</a> · <a href="website/assets/shot-shortcuts.png">Shortcuts sheet</a></sub></p>
+<p align="center"><sub>Synthetic screenshots · <a href="website/assets/shot-loupe.png">RAW + JPEG loupe</a> · <a href="website/assets/shot-videos.png">Huge videos</a> · <a href="website/assets/shot-batches.png">Smart batches</a> · <a href="website/assets/shot-server-warm.png">Unraid server warm</a> · <a href="website/assets/shot-review.png">Review and apply</a> · <a href="website/assets/shot-shortcuts.png">Shortcuts sheet</a></sub></p>
 
 ## Cull without leaving the home row
 
@@ -88,17 +89,20 @@ PhotoSweep uses official PhotoKit APIs only and never reads or edits `Photos.sql
 - Shared and Synced Libraries stay excluded by default unless you override them in Review.
 - If you run `icloudpd` with `auto_delete=false` on Unraid, originals remain on the NAS while new derivatives download alongside them. Point Move & Delete to a separate archive folder (such as `/Volumes/Media/PhotoSweep-Archive`) outside the `icloudpd` download tree.
 
-## Optional Unraid GPU indexer
+## Optional Unraid GPU indexer and preview server
 
-If your photos also live on an Unraid NAS, run the included read-only Docker indexer next to that storage. It computes SHA-256 hashes, perceptual dHash near-duplicate clusters, and focus/face-weighted burst scores.
+If your photos also live on an Unraid NAS, two optional Docker containers run alongside that read-only photo share:
 
-- Mounts `/mnt/user/Media/Photos` read-only (`--mount type=bind,source=...,target=/photos,readonly`), caps CPU at `--cpus=8`, and limits GPU memory to `--gpu-budget-mb 450` in FP16 so it runs alongside Ollama (falling back to multi-core CPU OpenCV when free VRAM drops below 300 MiB).
-- Checkpoints incrementally to SQLite and exports `unraid_index.json` atomically on completion to `/mnt/user/Media/PhotoSweep-Index/unraid_index.json`.
-- Enables **NAS Match · A4000 Indexed** (showing the indexed NAS SHA-256 digest without claiming a live PhotoKit byte hash comparison), exact SHA-256 video duplicate grouping in Huge Videos, and A4000 burst keeper ranking in Bursts.
+- The GPU indexer computes SHA-256 hashes, perceptual dHash near-duplicate clusters, and focus/face-weighted burst scores. It mounts `/mnt/user/Media/Photos` read-only, caps CPU at `--cpus=8`, limits GPU memory to `--gpu-budget-mb 450` in FP16 so it runs alongside Ollama (falling back to multi-core CPU OpenCV when free VRAM drops below 300 MiB), checkpoints incrementally to SQLite, and writes `unraid_index.json` atomically to `/mnt/user/Media/PhotoSweep-Index/unraid_index.json`. It also writes `progress.json` during each run.
+- In PhotoSweep, the indexer enables **NAS Match · A4000 Indexed** (showing the indexed NAS SHA-256 digest without claiming a live PhotoKit byte hash comparison), exact SHA-256 video duplicate grouping in Huge Videos, and A4000 burst keeper ranking in Bursts.
+- The preview and provenance server (`photosweep-media-server` on port `8791`) caches canonical `640px` thumbnails and lazy EXIF/TIFF provenance headers on Unraid SSD so your Mac SSD stays clean. Clients fetch images with `Cache-Control: no-store` over an ephemeral `URLSession` with zero disk cache.
+- While the server is configured, a startup warm banner (with an optional `Auto-warm on launch` toggle and Sidebar **Preview Server** controls) lets you pre-warm thumbnails on Unraid SSD.
+- A live tracker bar pinned to the bottom left of the sidebar polls `/indexer/status` to show progress, throughput, and ETA while the GPU indexer runs, and refreshes index status automatically when it finishes.
 
 ```sh
 UNRAID_HOST=root@unraid.local ./Scripts/deploy-unraid-a4000.sh --smoke-test
 UNRAID_HOST=root@unraid.local ./Scripts/deploy-unraid-a4000.sh --start-full
+UNRAID_HOST=root@unraid.local ./Scripts/deploy-unraid-media-server.sh
 ```
 
 ## Build and run

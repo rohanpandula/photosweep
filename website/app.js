@@ -7,19 +7,21 @@ const icon = name => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
 const buckets = [
   { name: "RAW + JPEG", icon: "pair", color: "teal", clean: "Strip RAW", caption: "Check paired files and see what stays with the JPEG." },
   { name: "Huge Videos", icon: "video", color: "blue", clean: "HEVC", caption: "Review HEVC Easy Wins, duplicates, and protected video subtypes." },
-  { name: "Large Photos", icon: "photo", color: "indigo", clean: "Downscale", caption: "Spot 600 MB uncompressed TIFFs and queue them together with multi-selection." },
+  { name: "Large Photos", icon: "photo", color: "indigo", clean: "Downscale", caption: "Inspect file provenance, related versions, and live RTX A4000 indexing alongside smart batches." },
   { name: "Bursts", icon: "burst", color: "amber", clean: "Keep Best", caption: "Step through the filmstrip to toggle keepers across Apple Bursts and rapid-fire shots." },
   { name: "RAW Only", icon: "raw", color: "orange", clean: "Convert", caption: "Review standalone RAW files before converting to 16-bit Display P3." }
 ];
 const views = [...buckets];
 views.splice(1, 0, { name: "Side-by-Side Loupe", icon: "loupe", color: "teal", caption: "Compare RAW and JPEG side by side." });
+views.splice(4, 0, { name: "Sibling Compare", icon: "photo", color: "indigo", caption: "Compare a 612 MB TIFF against its edited JPEG sibling before deleting either copy." });
 
 function tabs(selector, items, panel, onChange) {
   const group = $(selector);
   group.innerHTML = items.map(({ name, icon: glyph, color }, index) =>
-    `<button role="tab" id="${panel}-${index}" aria-controls="${panel}" style="--accent:var(--${color})">${icon(glyph)}${name}</button>`
+    `<button type="button" role="tab" id="${panel}-${index}" aria-controls="${panel}" style="--accent:var(--${color})">${icon(glyph)}${name}</button>`
   ).join("");
   const buttons = [...group.children];
+  let mounted = false;
   function select(index, focus = false) {
     buttons.forEach((button, i) => {
       button.tabIndex = i === index ? 0 : -1;
@@ -27,6 +29,10 @@ function tabs(selector, items, panel, onChange) {
     });
     $("#" + panel).setAttribute("aria-labelledby", buttons[index].id);
     onChange(index);
+    if (mounted) {
+      buttons[index].scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    mounted = true;
     if (focus) buttons[index].focus({ preventScroll: true });
   }
   buttons.forEach((button, i) => {

@@ -61,7 +61,7 @@
       <div class="sky" aria-hidden="true"><canvas></canvas><i></i><i></i></div>
       <div class="intro wrap">
         <h1 id="title">Reclaim terabytes.<br><span>Protect your originals.</span></h1>
-        <p>Clean up Apple Photos and iCloud Photos with PhotoKit. Spot oversized TIFFs and videos with smart batch suggestions, select multiple items with ⌘/⇧+Click or ⌘A, verify exports with SHA-256, and optionally index your NAS with a read-only Unraid GPU container.</p>
+        <p>Clean up Apple Photos and iCloud Photos with PhotoKit. Spot oversized TIFFs, inspect file provenance, compare related versions side by side, verify exports with SHA-256, and optionally pair with read-only Unraid GPU indexer and preview server containers.</p>
         <div class="actions">
           <a class="btn primary" href="#quick-start"><svg aria-hidden="true"><use href="#terminal"/></svg>Quick start</a>
           <a class="btn" href="#estimator"><svg aria-hidden="true"><use href="#chart"/></svg>Estimate savings</a>
@@ -75,7 +75,8 @@
             <img src="assets/shot-raw-jpeg.png" alt="RAW and JPEG pairs with estimated savings and a metadata inspector" fetchpriority="high">
             <img src="assets/shot-loupe.png" alt="Side-by-side inspection of a RAW file and its JPEG" aria-hidden="true">
             <img src="assets/shot-videos.png" alt="Large videos sorted in the grid with HEVC options" aria-hidden="true">
-            <img src="assets/shot-large-photos.png" alt="Large photos grid with a 612 MB uncompressed TIFF, smart batch suggestions, multi-selection bar, and batch inspector" aria-hidden="true">
+            <img src="assets/shot-large-photos.png" alt="Large photos grid with a 612 MB uncompressed TIFF, File Provenance card, Related Versions, smart batch suggestions, and a live bottom-left RTX A4000 indexer progress bar" aria-hidden="true">
+            <img src="assets/shot-sibling-compare.png" alt="Side-by-side sibling compare loupe contrasting a 612 MB TIFF with its related edited JPEG" aria-hidden="true">
             <img src="assets/shot-bursts.png" alt="Burst loupe and frame-by-frame filmstrip" aria-hidden="true">
             <img src="assets/shot-raw-only.png" alt="Standalone RAW files available for conversion" aria-hidden="true">
           </button>
@@ -100,8 +101,8 @@
         </a>
         <a href="#preview" class="large">
           <svg aria-hidden="true"><use href="#photo"/></svg><h3>Large Photos</h3>
-          <p>Spots 600 MB uncompressed TIFFs and oversized JPEGs automatically so you can select them as a batch and downscale with ImageIO while preserving EXIF, GPS, orientation, and color profiles.</p>
-          <span>Preview batch downscaling <svg aria-hidden="true"><use href="#arrow"/></svg></span>
+          <p>Spots 600 MB uncompressed TIFFs and oversized JPEGs automatically, shows file provenance (bit depth, compression, editor, color profile), and opens related versions side by side before downscaling with ImageIO.</p>
+          <span>Preview provenance &amp; batches <svg aria-hidden="true"><use href="#arrow"/></svg></span>
         </a>
         <a href="#preview" class="bursts">
           <svg aria-hidden="true"><use href="#burst"/></svg><h3>Bursts</h3>
@@ -170,8 +171,8 @@
             <dd>Explicit Keep decisions survive Clear Queue. Reset All clears them too. Check your queued actions and local free space before applying. PhotoSweep runs its own disk space preflight.</dd>
             <dt>Resume interrupted work</dt>
             <dd><code>session.json</code> saves decisions and settings. The per-asset journal, <code>active_journal.json</code>, lets you resume a paused or interrupted run.</dd>
-            <dt>Optional Unraid GPU indexer</dt>
-            <dd>The Docker container mounts your NAS photos read-only, computes SHA-256 hashes, dHash clusters, and burst focus scores locally, and never modifies NAS files. In the app, matches show as <code>NAS Match · A4000 Indexed</code> rather than claiming a live PhotoKit hash comparison.</dd>
+            <dt>Optional Unraid GPU indexer and preview server</dt>
+            <dd>The indexer container mounts your NAS photos read-only, computes SHA-256 hashes, dHash clusters, and burst focus scores locally, and never modifies NAS files. In the app, matches show as <code>NAS Match · A4000 Indexed</code> rather than claiming a live PhotoKit byte hash comparison. The companion preview server (<code>:8791</code>) caches <code>640px</code> thumbnails and header provenance on Unraid SSD while sending <code>Cache-Control: no-store</code> to keep your Mac SSD empty, and streams live indexer progress, throughput, and ETA to the bottom-left sidebar bar.</dd>
           </dl>
         </div>
         <button class="review" data-zoom aria-label="Enlarge Review and Apply Queue screenshot"><img src="assets/shot-review.png" alt="Review and Apply Queue with sample decisions, safety checks and storage estimates"></button>
@@ -215,7 +216,7 @@
           <p>Run these commands with macOS 14+ and Xcode’s Swift 6 toolchain.</p>
           <p><strong>Demo mode</strong> Launch with <code>open build/PhotoSweep.app --args --demo</code> to explore synthetic libraries, smart batches, and multi-selection without touching Apple Photos.</p>
           <p><strong>Optional hardware</strong> The Elgato Stream Deck + plugin uses its built-in Node 24 host with zero dependencies. Skip its install step if you use the keyboard alone.</p>
-          <p><strong>Optional NAS indexing</strong> Run the read-only Docker indexer on Unraid to populate SHA-256 video duplicates and burst quality scores. Override <code>UNRAID_HOST</code> if your server uses another hostname or IP.</p>
+          <p><strong>Optional NAS indexing and previews</strong> Run the read-only Docker indexer on Unraid for SHA-256 video duplicates and burst scores, and the preview server (<code>:8791</code>) for Unraid SSD thumbnail caching, provenance headers, and the live sidebar progress bar. Override <code>UNRAID_HOST</code> if your server uses another hostname or IP.</p>
         </div>
         <ol class="commands">
           <li><code>git clone https://github.com/rohanpandula/photosweep.git && cd photosweep</code></li>
@@ -224,6 +225,7 @@
           <li><code>./Scripts/build-app.sh</code></li>
           <li><small>Optional · Stream Deck +</small><code>./Scripts/install-streamdeck.sh</code></li>
           <li><small>Optional · Unraid GPU indexer</small><code>UNRAID_HOST=root@unraid.local ./Scripts/deploy-unraid-a4000.sh --smoke-test</code></li>
+          <li><small>Optional · Unraid preview server</small><code>UNRAID_HOST=root@unraid.local ./Scripts/deploy-unraid-media-server.sh</code></li>
           <li><code>open build/PhotoSweep.app</code></li>
         </ol>
       </div>

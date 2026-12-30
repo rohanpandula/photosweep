@@ -79,11 +79,49 @@ h1 span { color: var(--teal) }
 .btn:active { transform: translateY(1px) }
 .btn.small { font-size: 14px; padding: 0 15px; min-height: 42px; width: fit-content }
 #preview { max-width: 1140px }
-.tabs { justify-content: center; flex-wrap: wrap; gap: 3px; width: fit-content; border-radius: 13px; padding: 5px; background: #11161bee; border: 1px solid #ffffff24; box-shadow: 0 6px 23px #0002 }
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.tabs {
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
+  scroll-padding-inline: 28px;
+  gap: 3px;
+  width: fit-content;
+  border-radius: 13px;
+  padding: 5px;
+  background: #11161bee;
+  border: 1px solid #ffffff24;
+  box-shadow: 0 6px 23px #0002;
+  --fade-size: 28px;
+  mask:
+    linear-gradient(black, black) no-clip subtract,
+    linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+    linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+  animation: reveal-fade-start linear both, hide-fade-end linear both;
+  animation-timeline: scroll(self inline);
+  animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+}
+@keyframes reveal-fade-start { to { --fade-start: var(--fade-size) } }
+@keyframes hide-fade-end { from { --fade-end: var(--fade-size) } }
+.tabs::-webkit-scrollbar { display: none }
 .views { margin: 0 auto 20px }
-[role=tab] { justify-content: center; gap: 9px; font-size: 14px; font-weight: 540; color: #bdc6d1; min-height: 40px; padding: 0 clamp(12px, 1.4vw, 22px); border-radius: 8px; border: 1px solid transparent }
+[role=tab] { position: relative; flex: none; white-space: nowrap; justify-content: center; gap: 9px; font-size: 14px; font-weight: 540; color: #bdc6d1; min-height: 40px; padding: 0 clamp(12px, 1.4vw, 22px); border-radius: 8px; border: 1px solid transparent }
 [role=tab]:hover { background: var(--card); color: white }
 [role=tab][aria-selected=true] { color: color-mix(in srgb, var(--accent), white 12%); border-color: color-mix(in srgb, var(--accent) 32%, transparent); background: color-mix(in srgb, var(--accent) 13%, var(--canvas)) }
+[role=tab][aria-selected=true]::after { content: ""; position: absolute; inset: auto 10px 0; border-block-end: 2px solid var(--accent); border-radius: 2px }
 .window { box-shadow: 0 0 0 1px #ffffff45, 0 28px 56px -18px #000b, 0 0 0 5px #ffffff06; border-radius: 15px; overflow: hidden }
 .chrome { position: relative; padding: 8px 70px; height: 38px; justify-content: center; background: linear-gradient(#282d36, #20252e); color: #cad0da; font-size: 13px; font-weight: 550; border-bottom: 1px solid #0005 }
 .chrome i { position: absolute; width: 12px; height: 12px; left: 16px; border-radius: 50%; background: #ff5f57; --step: 20px }
@@ -127,8 +165,8 @@ figcaption span+span { color: var(--muted); font: 12px var(--mono) }
   nav { display: none; position: absolute; top: 100%; right: 4%; background: var(--card); border: 1px solid var(--edge); padding: 8px; border-radius: 12px; box-shadow: 0 15px 32px #0008 }
   nav.open { display: grid; gap: 0 }
   nav a { padding: 12px 48px 12px 18px; font-size: 15px }
-  .views { display: grid; grid-template-columns: repeat(3, 1fr) }
-  .views [role=tab] { font-size: 13px }
+  .views { margin-inline: auto }
+  .views [role=tab] { font-size: 13px; padding-inline: 12px }
   figcaption { flex-wrap: wrap; gap: 6px }
   figcaption span+span { font-size: 12px }
 }
@@ -142,9 +180,9 @@ figcaption span+span { color: var(--muted); font: 12px var(--mono) }
   .sky { height: 640px }
   .sky canvas { top: 105px; height: 80% }
   .sky i { top: 23px; height: 15px; width: 15px }
-  .views { width: 100%; margin-bottom: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)) }
-  .views [role=tab] { flex-direction: column; font-size: 12px; padding: 6px 0; gap: 4px; min-height: 55px; line-height: 1.25 }
-  .views svg { height: 17px; width: 17px }
+  .views { width: 100%; margin-bottom: 14px }
+  .views [role=tab] { font-size: 12.5px; padding: 0 12px; gap: 6px; min-height: 42px }
+  .views svg { height: 16px; width: 16px }
   .chrome { height: 34px; font-size: 12px }
   .chrome i { width: 7px; height: 7px; left: 10px; --step: 12px }
   .window { border-radius: 10px }
@@ -323,7 +361,7 @@ dialog button { position: fixed; display: grid; place-items: center; top: 10px; 
   .safety-row, .notes, .setup, .calculator { grid-template-columns: 1fr; gap: 32px }
   .notes { gap: 18px }
   .review { width: min(100%, 510px); margin-inline: auto }
-  .modes { justify-content: center; background: transparent; padding: 0; border: none; box-shadow: none }
+  .modes { justify-content: flex-start; background: transparent; padding: 0; border: none; box-shadow: none }
   .modes [role=tab] { background: var(--card); padding: 0 12px }
   .modes [role=tab][aria-selected=true] { background: color-mix(in srgb, var(--accent) 12%, var(--canvas)) }
   .toggle { margin-left: 0 }
