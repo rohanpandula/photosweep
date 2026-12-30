@@ -1,0 +1,191 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "Author": "PhotoSweep",
+  "Category": "PhotoSweep",
+  "CategoryIcon": "images/category",
+  "CodePath": "bin/plugin.mjs",
+  "Description": "Adaptive photo culling and library cleanup controls for PhotoSweep with Elgato Stream Deck + dials and LCD touch strip.",
+  "Icon": "images/plugin",
+  "Name": "PhotoSweep Library Cleaner",
+  "Nodejs": {
+    "Version": "24"
+  },
+  "OS": [
+    {
+      "MinimumVersion": "14",
+      "Platform": "mac"
+    }
+  ],
+  "ApplicationsToMonitor": {
+    "mac": [
+      "com.photosweep.app"
+    ]
+  },
+  "Profiles": [
+    {
+      "AutoInstall": false,
+      "DeviceType": 7,
+      "Name": "PhotoSweep Plus"
+    }
+  ],
+  "SDKVersion": 2,
+  "Software": {
+    "MinimumVersion": "6.6"
+  },
+  "UUID": "dev.photosweep.deck",
+  "Version": "1.0.0.0",
+  "Actions": [
+    {
+      "UUID": "dev.photosweep.deck.smartkey1",
+      "Name": "Smart Key 1 · Keep (F)",
+      "Tooltip": "Keep the current item or all frames in the current burst.",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_keep",
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartkey2",
+      "Name": "Smart Key 2 · Primary Clean / HEVC",
+      "Tooltip": "Category-smart cleanup: Strip RAW, Downscale, Convert RAW, Keep Best (Bursts), or HEVC Transcode (Videos).",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_clean",
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartkey3",
+      "Name": "Smart Key 3 · Move & Delete (R)",
+      "Tooltip": "Export SHA-256 verified original to archive folder, then move library asset to Recently Deleted.",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_move",
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartkey4",
+      "Name": "Smart Key 4 · Delete (X)",
+      "Tooltip": "Move item (or entire burst) to Apple Photos Recently Deleted.",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_delete",
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartkey5",
+      "Name": "Smart Key 5 · Stage (S) / Keeper (T)",
+      "Tooltip": "Toggle Keeper frame star in Burst Loupe, otherwise Stage to Review Album.",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_stage",
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartkey6",
+      "Name": "Smart Key 6 · Undo (Z)",
+      "Tooltip": "Undo the last culling decision or burst keeper toggle.",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_undo",
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartkey7",
+      "Name": "Smart Key 7 · Grid ↔ Loupe (G)",
+      "Tooltip": "Toggle between Grid browse view and full Loupe inspection view.",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_loupe",
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartkey8",
+      "Name": "Smart Key 8 · Review & Apply",
+      "Tooltip": "Focus PhotoSweep and open Review & Apply Queue showing live queued count and savings.",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_review",
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartdial1",
+      "Name": "Smart Dial 1 · Scrub Items / Frames",
+      "Controllers": ["Encoder"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_dial",
+      "Encoder": {
+        "Icon": "images/ic_dial",
+        "layout": "dial_meter.json",
+        "TriggerDescription": {
+          "Push": "Toggle Loupe / Toggle Burst Keeper",
+          "Rotate": "Previous / Next item or burst frame",
+          "Touch": "Toggle Loupe / Toggle Burst Keeper"
+        }
+      },
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartdial2",
+      "Name": "Smart Dial 2 · Cleanup Bucket",
+      "Controllers": ["Encoder"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_dial",
+      "Encoder": {
+        "Icon": "images/ic_dial",
+        "layout": "dial_meter.json",
+        "TriggerDescription": {
+          "Push": "Jump to Next Undecided (N)",
+          "Rotate": "Cycle 5 Cleanup Buckets",
+          "Touch": "Jump to Next Undecided (N)"
+        }
+      },
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartdial3",
+      "Name": "Smart Dial 3 · Sort / Zoom / Play",
+      "Controllers": ["Encoder"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_dial",
+      "Encoder": {
+        "Icon": "images/ic_dial",
+        "layout": "dial_meter.json",
+        "TriggerDescription": {
+          "Push": "Fit ↔ 100% Zoom (or Play/Pause Video)",
+          "Rotate": "Cycle Sort Order",
+          "Touch": "Fit ↔ 100% Zoom (or Play/Pause Video)"
+        }
+      },
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.photosweep.deck.smartdial4",
+      "Name": "Smart Dial 4 · Threshold / Burst / Status",
+      "Controllers": ["Encoder"],
+      "DisableAutomaticStates": true,
+      "Icon": "images/ic_dial",
+      "Encoder": {
+        "Icon": "images/ic_dial",
+        "layout": "dial_meter.json",
+        "TriggerDescription": {
+          "Push": "Clear Decision (E)",
+          "Rotate": "Min Size / Burst Group / Review Status",
+          "Touch": "Clear Decision (E)"
+        }
+      },
+      "States": [{"Image": "images/offline_key", "ShowTitle": false}],
+      "SupportedInMultiActions": false
+    }
+  ]
+}

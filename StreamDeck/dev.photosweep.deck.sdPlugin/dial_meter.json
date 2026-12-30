@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "PhotoSweepDialMeter",
+  "items": [
+    {
+      "key": "heading",
+      "type": "text",
+      "rect": [6, 4, 188, 22],
+      "alignment": "center",
+      "color": "#9BA6B8",
+      "font": { "size": 12, "weight": 700 },
+      "value": "PHOTOSWEEP"
+    },
+    {
+      "key": "amount",
+      "type": "text",
+      "rect": [6, 26, 188, 36],
+      "alignment": "center",
+      "color": "#EDF2F7",
+      "font": { "size": 22, "weight": 700 },
+      "value": "—"
+    },
+    {
+      "key": "meter",
+      "type": "pixmap",
+      "rect": [12, 64, 176, 12],
+      "zOrder": 1
+    },
+    {
+      "key": "detail",
+      "type": "text",
+      "rect": [6, 78, 188, 20],
+      "alignment": "center",
+      "color": "#B0B9C8",
+      "font": { "size": 11, "weight": 500 },
+      "value": ""
+    }
+  ]
+}

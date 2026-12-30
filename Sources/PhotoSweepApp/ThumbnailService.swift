@@ -104,6 +104,38 @@ public actor ThumbnailService {
         return ThumbnailResult(image: nil, isInCloud: pkResult.isInCloud, sourceLabel: "cloud")
     }
 
+    /// Loads full-resolution image data for genuine 1:1 pixel inspection in Loupe Zoom.
+    public func loadFullResolutionImage(
+        assetId: String,
+        seed: String,
+        nasFallbackPath: String? = nil,
+        demoMode: Bool,
+        allowNetwork: Bool = false,
+        frameOffset: Int = 0
+    ) async -> ThumbnailResult {
+        if demoMode {
+            let size = CGSize(width: 2400, height: 1600)
+            let cg = MockLibraryGenerator.generateSyntheticThumbnail(seed: seed, size: size, frameOffset: frameOffset)
+            return ThumbnailResult(image: cg.map { NSImage(cgImage: $0, size: size) }, isInCloud: false, sourceLabel: "Demo")
+        }
+
+        let pk = await requestPhotoKitImage(
+            assetId: assetId,
+            targetSize: PHImageManagerMaximumSize,
+            allowNetwork: allowNetwork
+        )
+        if let img = pk.image {
+            return ThumbnailResult(image: img, isInCloud: false, sourceLabel: allowNetwork ? "iCloud Orig" : "Original")
+        }
+
+        if let nasPath = nasFallbackPath, FileManager.default.fileExists(atPath: nasPath),
+           let full = NSImage(contentsOfFile: nasPath) {
+            return ThumbnailResult(image: full, isInCloud: false, sourceLabel: "NAS Preview")
+        }
+
+        return ThumbnailResult(image: nil, isInCloud: pk.isInCloud, sourceLabel: "Cloud")
+    }
+
     public func loadAVAsset(
         assetId: String,
         nasFallbackPath: String? = nil,

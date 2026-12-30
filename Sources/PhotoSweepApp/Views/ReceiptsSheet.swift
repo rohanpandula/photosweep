@@ -4,6 +4,7 @@ import SwiftUI
 struct ReceiptsSheet: View {
     @ObservedObject var vm: AppViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var expandedReceiptIds: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -41,7 +42,7 @@ struct ReceiptsSheet: View {
                     Text("No receipts yet")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Darkroom.textSecondary)
-                    Text("Run a Dry Run, Canary, or live cleanup to record an audit trail.")
+                    Text("Run a Dry Run, Apply First Action, or live cleanup to record an audit trail.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Darkroom.textTertiary)
                     Spacer()
@@ -51,10 +52,15 @@ struct ReceiptsSheet: View {
                 ScrollView {
                     VStack(spacing: 10) {
                         ForEach(vm.receipts) { receipt in
+                            let expanded = expandedReceiptIds.contains(receipt.id)
+                            let priority = receipt.outcomes.filter { $0.status == .failed || $0.status == .skipped }
+                            let applied = receipt.outcomes.filter { $0.status == .applied || $0.status == .simulated }
+                            let visibleOutcomes = expanded ? receipt.outcomes : (priority + Array(applied.prefix(10)))
+
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     PillBadge(
-                                        text: receipt.dryRun ? "DRY RUN" : (receipt.canary ? "CANARY" : "LIVE"),
+                                        text: receipt.dryRun ? "DRY RUN" : (receipt.canary ? "FIRST ACTION" : "LIVE"),
                                         color: receipt.dryRun ? Darkroom.stage : Darkroom.keep,
                                         filled: true
                                     )
@@ -70,26 +76,46 @@ struct ReceiptsSheet: View {
                                         .foregroundStyle(Darkroom.stripRaw)
                                 }
 
-                                ForEach(receipt.outcomes.prefix(10)) { out in
+                                ForEach(visibleOutcomes) { out in
                                     HStack(alignment: .top, spacing: 8) {
                                         Circle()
                                             .fill(out.status == .failed ? Darkroom.delete : (out.status == .skipped ? Darkroom.warning : Darkroom.keep))
                                             .frame(width: 6, height: 6)
                                             .padding(.top, 4)
                                         Text(out.action.shortLabel)
-                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
                                             .foregroundStyle(Darkroom.color(for: out.action))
-                                            .frame(width: 52, alignment: .leading)
+                                            .frame(width: 58, alignment: .leading)
                                         Text(Darkroom.middleTruncate(out.filename, maxChars: 28))
                                             .font(.system(size: 10.5, weight: .medium))
                                             .foregroundStyle(Darkroom.textPrimary)
-                                            .frame(width: 190, alignment: .leading)
-                                        Text(out.detail)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(Darkroom.textTertiary)
-                                            .lineLimit(2)
+                                            .frame(width: 185, alignment: .leading)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(out.detail)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(Darkroom.textSecondary)
+                                                .lineLimit(2)
+                                            if let res = out.exportedResources, res.count > 1 {
+                                                Text("\(res.count) SHA-256 verified files recorded")
+                                                    .font(.system(size: 9.5, weight: .medium))
+                                                    .foregroundStyle(Darkroom.nas)
+                                            }
+                                        }
                                         Spacer()
                                     }
+                                }
+
+                                if applied.count > 10 {
+                                    Button(expanded ? "Show fewer applied outcomes" : "Show all \(receipt.outcomes.count) outcomes") {
+                                        if expanded {
+                                            expandedReceiptIds.remove(receipt.id)
+                                        } else {
+                                            expandedReceiptIds.insert(receipt.id)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Darkroom.stripRaw)
                                 }
                             }
                             .padding(12)
@@ -101,7 +127,7 @@ struct ReceiptsSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 720, height: 500)
+        .frame(width: 720, height: 520)
         .background(Darkroom.canvas)
     }
 }

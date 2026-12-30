@@ -33,14 +33,15 @@ struct ShortcutsSheet: View {
             HStack(alignment: .top, spacing: 14) {
                 groupCard(title: "LEFT HAND · CULL", accent: Darkroom.stripRaw) {
                     shortcutRow(["F"], "Keep (index homing key)", alias: "P")
-                    shortcutRow(["D"], "Strip RAW / Downscale / Del", alias: "Smart")
+                    shortcutRow(["D"], "Strip / Downscale / Convert / Best", alias: "Smart")
+                    shortcutRow(["H"], "Transcode Video → HEVC", alias: "Videos")
+                    shortcutRow(["R"], "Move & Delete (SHA-256)")
+                    shortcutRow(["X"], "Delete (entire burst in Bursts)", alias: "⌫")
                     shortcutRow(["S"], "Stage to review album")
-                    shortcutRow(["X"], "Delete to Recently Deleted", alias: "⌫")
-                    shortcutRow(["R"], "Archive + Delete (Videos)")
                     shortcutRow(["E"], "Clear decision", alias: "U")
                     shortcutRow(["Z"], "Undo last action", alias: "⌘Z")
-                    shortcutRow(["W"], "Keep Picked & Del Rest (Bursts)")
-                    shortcutRow(["V"], "Toggle Fit / 100% zoom")
+                    shortcutRow(["T"], "Toggle keeper (Burst Loupe)")
+                    shortcutRow(["V"], "Toggle Fit / 100% pixel zoom")
                 }
 
                 VStack(spacing: 14) {
@@ -66,8 +67,8 @@ struct ShortcutsSheet: View {
             Spacer(minLength: 0)
 
             HStack {
-                PillBadge(text: "Pro Tip", color: Darkroom.nas, icon: "sparkles")
-                Text("Pressing Esc inside Search immediately returns focus to culling.")
+                PillBadge(text: "Safety", color: Darkroom.nas, icon: "shield.fill")
+                Text("D is disabled on Videos so you never silently delete. Clear Queue preserves Keeps.")
                     .font(.system(size: 11))
                     .foregroundStyle(Darkroom.textSecondary)
                 Spacer()

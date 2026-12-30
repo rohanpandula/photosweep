@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @ObservedObject var vm: AppViewModel
-    @State private var showSettings = true
+    @State private var showSettings = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,6 +60,20 @@ struct SidebarView: View {
                     .foregroundStyle(.black)
                 }
 
+                if vm.authStatus == .denied || vm.authStatus == .restricted {
+                    Button {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        Label("Open Photos Privacy Settings", systemImage: "gear")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
                 if let err = vm.scanError {
                     Text(err)
                         .font(.system(size: 10))
@@ -73,17 +87,17 @@ struct SidebarView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    // 5 Criteria Buckets
+                    // 5 Cleanup Buckets
                     VStack(alignment: .leading, spacing: 4) {
-                        sectionHeader("CRITERIA BUCKETS")
+                        sectionHeader("CLEANUP")
                         ForEach(CleanupCategory.allCases) { cat in
                             categoryRow(cat)
                         }
                     }
 
-                    // Cull Status Quick Filter
+                    // Review Status Quick Filter
                     VStack(alignment: .leading, spacing: 6) {
-                        sectionHeader("CULL STATUS")
+                        sectionHeader("REVIEW STATUS")
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
                             ForEach(CullFilter.allCases) { cf in
                                 let active = vm.criteria.cullFilter == cf
@@ -254,6 +268,18 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
 
                 Spacer()
+
+                if vm.streamDeckConnected {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Darkroom.keep)
+                            .frame(width: 6, height: 6)
+                        Text("Deck")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Darkroom.nas)
+                    }
+                    .help("Elgato Stream Deck + connected")
+                }
 
                 if vm.demoMode {
                     PillBadge(text: "DEMO", color: Darkroom.stage)

@@ -74,4 +74,31 @@ final class BurstEngineTests: XCTestCase {
         XCTAssertEqual(clusters.count, 1)
         XCTAssertEqual(clusters[0].burstFrames.filter(\.isSuggestedKeep).map(\.id), ["p2"])
     }
+
+    func testRecomputeRapidFireKeepersUsesRealBytesAfterScanAndRapidFireNotSafeDefault() {
+        let zeroByteFrames = (0..<4).map { i in
+            BurstFrame(
+                id: "rf\(i)", filename: "IMG_\(i).JPG", uti: "public.jpeg",
+                creationDate: base.addingTimeInterval(Double(i) * 0.3),
+                bytes: i == 2 ? 18_000_000 : 10_000_000,
+                pixelWidth: 4032, pixelHeight: 3024,
+                isSuggestedKeep: i == 0 // stale zero-byte pre-rank
+            )
+        }
+        let ranked = BurstEngine.recomputeRapidFireKeepers(frames: zeroByteFrames)
+        XCTAssertEqual(ranked.filter(\.isSuggestedKeep).map(\.id), ["rf2"])
+
+        let rfItem = MediaItem(
+            id: "burst:rapid:rf0",
+            category: .bursts,
+            primaryAssetId: "rf2",
+            filename: "IMG_0.JPG (+3 shots)",
+            uti: "public.jpeg",
+            totalBytes: 48_000_000,
+            burstKind: .cameraRapidFire,
+            burstFrames: ranked
+        )
+        XCTAssertFalse(rfItem.isSafeDefault)
+        XCTAssertTrue(rfItem.guardrailWarnings.contains("Review Keepers"))
+    }
 }

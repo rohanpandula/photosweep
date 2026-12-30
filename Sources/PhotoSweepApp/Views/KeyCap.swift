@@ -6,8 +6,8 @@ struct KeyCap: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: subtle ? 8.5 : 9.5, weight: .bold, design: .monospaced))
-            .foregroundStyle(subtle ? Darkroom.textTertiary : Darkroom.textPrimary)
+            .font(.system(size: subtle ? 10 : 10.5, weight: .bold, design: .monospaced))
+            .foregroundStyle(subtle ? Darkroom.textSecondary : Darkroom.textPrimary)
             .padding(.horizontal, text.count > 1 ? 5 : 4.5)
             .padding(.vertical, subtle ? 1.5 : 2)
             .background(

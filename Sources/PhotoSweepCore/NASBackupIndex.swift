@@ -51,12 +51,13 @@ public final class NASBackupIndex: @unchecked Sendable {
     }
 
     /// Finds a verified non-empty, non-partial backup file in `<root>/YYYY/MM/DD` (±1 day for TZ boundaries).
+    /// Requires `expectedBytes > 0` and an exact byte-size match (rejects ambiguous matches).
     public func findBackup(filename: String, creationDate: Date?, expectedBytes: Int64) -> URL? {
-        guard let creationDate, isAvailable else { return nil }
+        guard let creationDate, expectedBytes > 0, isAvailable else { return nil }
         let cal = Calendar.current
         let offsets = [0, -1, 1]
 
-        var bestMatch: (url: URL, score: Int)?
+        var matches: [(url: URL, score: Int)] = []
         for dayOffset in offsets {
             guard let date = cal.date(byAdding: .day, value: dayOffset, to: creationDate) else { continue }
             let comps = cal.dateComponents([.year, .month, .day], from: date)
@@ -68,37 +69,26 @@ public final class NASBackupIndex: @unchecked Sendable {
             let targetLower = (filename as NSString).lastPathComponent.lowercased()
             for entry in entries {
                 guard entry.sizeBytes > 0, entry.extLower != "partial" else { continue }
+                guard entry.sizeBytes == expectedBytes else { continue }
                 guard Self.matchesIcloudpdFilename(candidate: entry.lowerName, targetFilename: filename) else { continue }
 
                 let exactName = (entry.lowerName == targetLower)
-                let sizeScore: Int
-                if expectedBytes > 0 {
-                    if entry.sizeBytes == expectedBytes {
-                        sizeScore = 0
-                    } else {
-                        let diffRatio = abs(Double(entry.sizeBytes - expectedBytes)) / Double(expectedBytes)
-                        if diffRatio <= 0.02 {
-                            sizeScore = 1
-                        } else {
-                            continue
-                        }
-                    }
-                } else {
-                    sizeScore = 2
-                }
                 let dayPenalty = (dayOffset == 0) ? 0 : 10
                 let namePenalty = exactName ? 0 : 1
-                let score = sizeScore * 100 + dayPenalty + namePenalty
-
-                if bestMatch == nil || score < bestMatch!.score {
-                    bestMatch = (entry.url, score)
-                    if score == 0 {
-                        return entry.url
-                    }
-                }
+                matches.append((entry.url, dayPenalty + namePenalty))
             }
         }
-        return bestMatch?.url
+        guard !matches.isEmpty else { return nil }
+        let sorted = matches.sorted { $0.score < $1.score }
+        // Exact same-day match wins unambiguously
+        if sorted[0].score == 0 {
+            return sorted[0].url
+        }
+        // Ambiguous ties across day boundaries or multiple dedup suffixes stay unverified
+        if sorted.count > 1 && sorted[0].score == sorted[1].score {
+            return nil
+        }
+        return sorted[0].url
     }
 
     private func entriesForDay(_ key: String) -> [DirEntry] {

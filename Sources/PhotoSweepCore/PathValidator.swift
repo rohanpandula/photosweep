@@ -83,4 +83,33 @@ public enum PathValidator {
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
     }
+
+    /// Returns available disk bytes for the volume containing `url` (best effort).
+    public static func availableDiskBytes(at url: URL) -> Int64? {
+        let fm = FileManager.default
+        var target = url.standardizedFileURL
+        while !fm.fileExists(atPath: target.path) {
+            let parent = target.deletingLastPathComponent()
+            if parent.path == target.path { break }
+            target = parent
+        }
+        let values = try? target.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+        ])
+        if let important = values?.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let basic = values?.volumeAvailableCapacity, basic > 0 {
+            return Int64(basic)
+        }
+        return nil
+    }
+
+    /// Sibling temp filename used for atomic write -> verify -> rename exports.
+    public static func tempSiblingURL(for finalURL: URL) -> URL {
+        let dir = finalURL.deletingLastPathComponent()
+        let name = ".\(finalURL.lastPathComponent).photosweep.\(UUID().uuidString.prefix(8)).tmp"
+        return dir.appendingPathComponent(name)
+    }
 }

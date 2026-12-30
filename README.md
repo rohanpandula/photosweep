@@ -1,64 +1,56 @@
 # PhotoSweep
 
-Native macOS **SwiftUI + PhotoKit** studio for auditing, sorting, culling, and safely cleaning a large Apple Photos / iCloud Photos library—with optional read-only Unraid `icloudpd` backup verification.
+Native macOS **SwiftUI + PhotoKit** app for safely hunting, sorting, culling, transcoding, and cleaning oversized Apple Photos / iCloud Photos libraries — with Unraid `icloudpd` matching, durable session persistence, resumable per-asset execution journals, ergonomic single-key culling, and **Elgato Stream Deck +** integration.
 
-## What PhotoSweep Finds
+## Cleanup Buckets
+1. **RAW + JPEG Pairs** — stacked single-asset pairs and separate unstacked pairs (syncs favorite, GPS, caption, keywords, rating, and albums to surviving JPEG before moving RAW to Recently Deleted).
+2. **Huge Videos** — sortable by size, bitrate, duration, resolution, and date; duplicate grouping; AVKit preview; optional **HEVC Transcode (`H`)** with archive-first safety (protects Slo-Mo, Cinematic, Spatial, HDR, Timelapse, and Screen Recordings).
+3. **Large Photos** — oversized TIFF/BMP/PNG/JPEG/HEIC downscaled via `ImageIO` preserving EXIF, GPS, orientation, and color profile.
+4. **Bursts** — Native Apple Bursts and Camera Rapid-Fire sequences conflated into one unified bulk decision (`Keep All`, `Keep K, Del M`, `Move & Delete Entire Burst`, `Delete Entire Burst`) with frame keeper toggling (`T`).
+5. **RAW Only** — standalone RAW files (ProRAW DNG, Leica DNG, Sony ARW, Fuji RAF, Nikon NEF, etc.) convertible to 16-bit Display P3 HEIC or JPEG via `CIRAWFilter`.
 
-1. **RAW + JPEG Pairs** — both **Stacked** single-asset pairs and **Separate** unstacked pairs (`.ARW`, `.RAF`, `.DNG`, `.3FR`, `.CR2`, `.CR3`, `.NEF`, and more). Separate pairs require stem + timestamp proximity (never stem alone, preventing camera counter rollover bugs).
-2. **Huge Videos** — sortable by size, bitrate, duration, resolution, and date; duplicate video grouping; inline `AVKit` preview (local-first with NAS fallback); optional SHA-256 verified archive export.
-3. **Large Photos (Downscalable)** — oversized `.JPG`, `.TIF`, `.BMP`, `.PNG`, `.HEIC` and high-MP photos. Downscales/re-encodes via `ImageIO` to HEIC or JPEG while preserving EXIF, GPS, color profile, orientation (normalizing rotated EXIF to prevent double-rotation), favorite, caption, keywords, rating, and user album memberships.
-4. **Bursts** — both **Native Apple Bursts** (`smartAlbumBursts` with `autoPick`/`userPick`) and **Camera Rapid-Fire Sequences** clustered by capture-time gap and matching aspect ratio, with a dedicated Burst Strip + Loupe Culler and one-click **Keep Picked & Delete Rest**.
-5. **RAW Only** — standalone RAW assets with no JPEG pair (e.g. Apple ProRAW `.DNG`, Leica `.DNG`, Sony `.ARW`, Fujifilm `.RAF`, Hasselblad `.3FR`, Nikon `.NEF`), grouped into **DNG / ProRAW** and **Camera RAW**. Converts natively via Apple's `CoreImage.CIRAWFilter` pipeline to HEIC or JPEG (preserving EXIF, GPS, color profile, dates, and albums) or deletes directly so you can remove **all** RAW files from Apple Photos.
+## Safety & Important Real-World Disclosures
+- **Official PhotoKit only** — never reads or modifies `Photos.sqlite`.
+- **Zero accidental iCloud downloads during scan/browse** (`isNetworkAccessAllowed = false`).
+- **Session Persistence & Resumable Journal** — decisions, burst keepers, presets, and options auto-save to `~/Library/Application Support/PhotoSweep/session.json`. Interrupted or paused runs persist `active_journal.json` so resuming never duplicates replacements or re-exports.
+- **Clear Queue vs Reset All** — *Clear Queue* removes pending actions while keeping explicit **Keep** decisions; *Reset All* clears everything.
+- **Recently Deleted caveat** — Apple's 30-day recovery window requires available iCloud storage quota. Over-quota accounts may purge deleted items immediately.
+- **Replacement asset caveat** — Stripping stacked RAW, downscaling, RAW conversion, and HEVC transcoding create new asset UUIDs. People/Faces, Memories, Shared Albums, Smart Album rules, and `.AAE` edit stacks do not transfer.
+- **Shared / Synced Library protection** — Excluded by default unless overridden in Review.
+- **Unraid `icloudpd` (`auto_delete=false`)** — Existing NAS originals remain untouched while new derivatives download alongside them. Export **Move & Delete** to a dedicated folder (e.g. `/Volumes/Media/PhotoSweep-Archive`) rather than inside `icloudpd`'s download tree.
+- **Live Photos** — Move & Delete exports and SHA-256 verifies `.pairedVideo` (or `.fullSizePairedVideo`) alongside the still image.
 
-## Build & Run
+## Ergonomic Shortcuts (`?` in app)
+- **Left hand:** `F` Keep · `D` Strip / Downscale / Convert / Keep Best (disabled on Videos) · `H` HEVC Transcode (Videos) · `R` Move & Delete (SHA-256 verified) · `X` Delete (entire burst in Bursts) · `S` Stage Album · `E` Clear · `Z` Undo · `T` Toggle Keeper (Burst Loupe) · `V` Fit / 100% pixel zoom
+- **Right hand:** `←`/`→` or `K`/`J` Navigate · `[`/`]` or `⌥←`/`⌥→` Burst Group · `N` Next Undecided · `Space` Loupe / Play / Zoom · `G` Grid ↔ Loupe
+- **Global:** `1–5` Buckets · `/` Search · `I` Inspector · `⌘↩` Review & Apply · `Esc` Blur / Close / Grid
+
+## Elgato Stream Deck + Plugin
+Install the included zero-dependency Node 24 plugin (`dev.photosweep.deck.sdPlugin`) without touching other installed plugins:
 
 ```bash
+./Scripts/install-streamdeck.sh
+```
+
+| Control | Function |
+|---|---|
+| Key 1 (`F`) | Keep / Keep All |
+| Key 2 (`D` / `H`) | Strip RAW / Downscale / Convert / Keep Best / **HEVC** (Videos) |
+| Key 3 (`R`) | Move & Delete (SHA-256 verified) |
+| Key 4 (`X`) | Delete (`DEL · N` on Bursts, `DEL BOTH` on RAW+JPEG) |
+| Key 5 (`S` / `T`) | Stage to Album (or Toggle Keeper ★ in Burst Loupe) |
+| Key 6 (`Z`) | Undo (permanent physical key w/ count badge) |
+| Key 7 (`G`) | Toggle Grid ↔ Loupe |
+| Key 8 (`⌘↩`) | Review & Apply (live count + reclaimable GB) |
+| Dial 1 | Scrub item / burst frame · Tap: Loupe / Keeper ★ |
+| Dial 2 | Switch Cleanup Bucket · Tap: Next Undecided |
+| Dial 3 | Cycle Sort Order · Tap: Fit ↔ 100% Zoom (or Play/Pause) |
+| Dial 4 | Min MB / Burst Group / Filter · Tap: Clear Decision |
+
+## Build & Test
+```bash
+swift test
+node --test StreamDeck/test/plugin.test.mjs
 ./Scripts/build-app.sh
 open build/PhotoSweep.app
 ```
-
-For safe exploration with synthetic data only (never touches Apple Photos):
-
-```bash
-./build/PhotoSweep.app/Contents/MacOS/PhotoSweepApp --demo
-```
-
-Run tests:
-
-```bash
-swift test
-```
-
-## Keyboard Culling Shortcuts (Zero Wrist Travel)
-
-**Left hand rests on home row (`F D S X E Z W V`); right hand navigates (`← → J K [ ] N Space`).** Press `?` inside the app for the visual cheat sheet.
-
-| Key | Action |
-| --- | --- |
-| `F` (`P`) | Keep (index homing key) |
-| `D` | Smart clean: Strip RAW / Downscale / Delete Video / Cull Burst Rest |
-| `S` | Stage to review album |
-| `X` (`⌫`) | Delete (moves to Recently Deleted) |
-| `R` | Archive + Delete (Huge Videos) |
-| `E` (`U`) | Clear decision |
-| `Z` (`⌘Z`) | Single-key Undo (including bulk queues) |
-| `W` | Keep Picked & Delete Rest (Bursts) |
-| `V` | Toggle Fit / 100% zoom |
-| `G` (`↩`) | Toggle Grid ↔ Loupe |
-| `Space` | Open Loupe (Grid) · Play/Pause (Video Loupe) · Zoom (Photo Loupe) |
-| `←` / `→` (`K` / `J`) | Prev / Next item or burst frame |
-| `[` / `]` (`⌥←` / `⌥→`) | Prev / Next burst group |
-| `N` (`⇧→`) | Jump to next undecided |
-| `1`–`5` (`⌘1`–`5`) | Switch criteria bucket |
-| `/` (`⌘F`) | Focus search (`Esc` returns focus to culling) |
-| `I` (`⌘I`) | Toggle Inspector |
-| `⌘↩` | Open Review & Apply sheet |
-| `?` | Open Keyboard Shortcuts sheet |
-
-## Safety Guarantees
-
-- **Official PhotoKit only**: never reads or edits `Photos.sqlite`.
-- **Zero accidental iCloud downloads**: scanning and browsing use metadata and local/NAS previews only. Network access occurs only on explicit user-confirmed execution or opt-in preview load.
-- **Recently Deleted (30 days)**: all deletions and replacements use `PHAssetChangeRequest.deleteAssets(_:)` batched in chunks of 25 (one confirmation sheet per chunk).
-- **Verified replace-before-delete**: Stacked RAW stripping and Large Photo downscaling verify the newly created `PHAsset` exists (and for downscaling, is at least 10% smaller) before queuing the original for deletion.
-- **Guardrails**: user-edited assets and Live Photos are badged and skipped by default unless explicitly opted in. Every run supports **Dry Run**, **Canary (1 Item)**, and **Apply All**, and saves a JSON receipt under `~/Library/Application Support/PhotoSweep/receipts/`.

@@ -34,7 +34,7 @@ public enum ShortcutAction: Sendable, Equatable {
     case navigateBurstGroup(Int)
     case jumpNextUndecided
     case setDecision(CullDecision)
-    case keepPickedDeleteRestBurst
+    case toggleBurstKeeper
     case undo
     case toggleViewMode
     case toggleVideoPlayback
@@ -156,18 +156,22 @@ public enum ShortcutRouter {
             return .setDecision(.keep)
         case "d":
             return primaryAction(for: context)
+        case "h":
+            return context.category == .hugeVideos ? .setDecision(.transcodeVideo) : nil
         case "s":
             return .setDecision(.stageAlbum)
         case "x":
             return .setDecision(.delete)
         case "r":
-            return context.category == .hugeVideos ? .setDecision(.archiveAndDelete) : nil
+            return .setDecision(.archiveAndDelete)
         case "e", "u":
             return .setDecision(.undecided)
         case "z":
             return .undo
         case "w":
-            return context.category == .bursts ? .keepPickedDeleteRestBurst : nil
+            return context.category == .bursts ? .setDecision(.keepBestDeleteRest) : nil
+        case "t":
+            return (context.category == .bursts && context.isLoupe) ? .toggleBurstKeeper : nil
         case "v":
             return .toggleZoom
         case "g":
@@ -197,26 +201,26 @@ public enum ShortcutRouter {
         }
     }
 
-    public static func primaryAction(for context: ShortcutContext) -> ShortcutAction {
+    public static func primaryAction(for context: ShortcutContext) -> ShortcutAction? {
         switch context.category {
         case .rawPlusJpeg:
             return .setDecision(.stripRaw)
         case .largePhotos, .standaloneRaw:
             return .setDecision(.downscale)
         case .hugeVideos:
-            return .setDecision(.delete)
+            return nil
         case .bursts:
-            return context.isLoupe ? .setDecision(.delete) : .keepPickedDeleteRestBurst
+            return .setDecision(.keepBestDeleteRest)
         }
     }
 
-    public static func primaryKeyLabel(for category: CleanupCategory) -> String {
+    public static func primaryKeyLabel(for category: CleanupCategory) -> String? {
         switch category {
         case .rawPlusJpeg: return "Strip RAW"
         case .largePhotos: return "Downscale"
         case .standaloneRaw: return "Convert"
-        case .hugeVideos: return "Delete"
-        case .bursts: return "Cull Rest"
+        case .hugeVideos: return nil
+        case .bursts: return "Keep Best"
         }
     }
 

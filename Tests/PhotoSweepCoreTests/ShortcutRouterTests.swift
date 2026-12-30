@@ -22,16 +22,23 @@ final class ShortcutRouterTests: XCTestCase {
         XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "d", modifiers: [], context: photoCtx), .setDecision(.downscale))
 
         let vidCtx = ShortcutContext(isLoupe: true, category: .hugeVideos)
-        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "d", modifiers: [], context: vidCtx), .setDecision(.delete))
+        XCTAssertNil(ShortcutRouter.resolve(keyCode: 0, characters: "d", modifiers: [], context: vidCtx))
+        XCTAssertNil(ShortcutRouter.primaryKeyLabel(for: .hugeVideos))
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "h", modifiers: [], context: vidCtx), .setDecision(.transcodeVideo))
+        XCTAssertNil(ShortcutRouter.resolve(keyCode: 0, characters: "h", modifiers: [], context: photoCtx))
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "x", modifiers: [], context: vidCtx), .setDecision(.delete))
         XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "r", modifiers: [], context: vidCtx), .setDecision(.archiveAndDelete))
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "r", modifiers: [], context: photoCtx), .setDecision(.archiveAndDelete))
 
         let burstGrid = ShortcutContext(isLoupe: false, category: .bursts)
-        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "d", modifiers: [], context: burstGrid), .keepPickedDeleteRestBurst)
-        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "w", modifiers: [], context: burstGrid), .keepPickedDeleteRestBurst)
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "d", modifiers: [], context: burstGrid), .setDecision(.keepBestDeleteRest))
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "w", modifiers: [], context: burstGrid), .setDecision(.keepBestDeleteRest))
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "r", modifiers: [], context: burstGrid), .setDecision(.archiveAndDelete))
 
         let burstLoupe = ShortcutContext(isLoupe: true, category: .bursts)
-        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "d", modifiers: [], context: burstLoupe), .setDecision(.delete))
-        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "w", modifiers: [], context: burstLoupe), .keepPickedDeleteRestBurst)
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "d", modifiers: [], context: burstLoupe), .setDecision(.keepBestDeleteRest))
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "w", modifiers: [], context: burstLoupe), .setDecision(.keepBestDeleteRest))
+        XCTAssertEqual(ShortcutRouter.resolve(keyCode: 0, characters: "t", modifiers: [], context: burstLoupe), .toggleBurstKeeper)
     }
 
     func testContextSmartSpace() {

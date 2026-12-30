@@ -10,6 +10,7 @@ public enum DownscaleError: Error, LocalizedError, Sendable {
     case cannotCreateDestination
     case finalizeFailed
     case outputVerificationFailed
+    case animatedMultiFrameUnsupported
     case alreadyCompact(sourceBytes: Int64, outputBytes: Int64)
 
     public var errorDescription: String? {
@@ -19,6 +20,7 @@ public enum DownscaleError: Error, LocalizedError, Sendable {
         case .cannotCreateDestination: return "Could not create output image destination."
         case .finalizeFailed: return "Failed while encoding output image."
         case .outputVerificationFailed: return "Encoded output failed integrity verification."
+        case .animatedMultiFrameUnsupported: return "Animated or multi-frame image is protected from flattening."
         case .alreadyCompact(let src, let out):
             return "Output (\(ByteFmt.string(out))) was not meaningfully smaller than source (\(ByteFmt.string(src)))."
         }
@@ -72,6 +74,9 @@ public enum Downscaler {
               let rawProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         else {
             throw DownscaleError.unreadableSource
+        }
+        guard CGImageSourceGetCount(source) == 1 else {
+            throw DownscaleError.animatedMultiFrameUnsupported
         }
 
         let srcWidth = (rawProps[kCGImagePropertyPixelWidth as String] as? Int) ?? 0
@@ -213,7 +218,13 @@ public enum Downscaler {
             }
             if let ciOut = rawFilter.outputImage {
                 let ciCtx = CIContext(options: [.workingColorSpace: displayP3])
-                developedCG = ciCtx.createCGImage(ciOut, from: ciOut.extent, format: .RGBA8, colorSpace: displayP3)
+                // Prefer 16-bit RGBA for HEIC/ProRAW wide-gamut tone preservation; fall back to RGBA8
+                if preset.format == .heic,
+                   let cg16 = ciCtx.createCGImage(ciOut, from: ciOut.extent, format: .RGBA16, colorSpace: displayP3) {
+                    developedCG = cg16
+                } else {
+                    developedCG = ciCtx.createCGImage(ciOut, from: ciOut.extent, format: .RGBA8, colorSpace: displayP3)
+                }
             }
         }
 
@@ -310,7 +321,8 @@ public enum Downscaler {
         return ctx.makeImage() ?? image
     }
 
-    /// Quick verification check for extracted JPEGs (used by Strip Stacked RAW).
+    /// Verification check performing both container inspection AND a real pixel decode
+    /// so truncated or corrupted files can never pass before deleting originals.
     public static func verifyImageFile(at url: URL, minBytes: Int64 = 1024) -> (width: Int, height: Int, bytes: Int64)? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let bytes = (attrs[.size] as? NSNumber)?.int64Value,
@@ -320,6 +332,16 @@ public enum Downscaler {
               let w = props[kCGImagePropertyPixelWidth as String] as? Int,
               let h = props[kCGImagePropertyPixelHeight as String] as? Int,
               w > 0, h > 0
+        else {
+            return nil
+        }
+        let decodeOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let decoded = CGImageSourceCreateThumbnailAtIndex(src, 0, decodeOpts as CFDictionary),
+              decoded.width > 0, decoded.height > 0
         else {
             return nil
         }

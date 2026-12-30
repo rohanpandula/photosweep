@@ -46,6 +46,21 @@ enum PhotoKitHelpers {
         return asset.hasAdjustments
     }
 
+    static func baseFetchOptions(includeHidden: Bool) -> PHFetchOptions {
+        let opts = PHFetchOptions()
+        opts.includeHiddenAssets = includeHidden
+        opts.includeAssetSourceTypes = .typeUserLibrary
+        return opts
+    }
+
+    static func isSharedOrSynced(_ asset: PHAsset) -> Bool {
+        let st = asset.sourceType
+        if st.contains(.typeCloudShared) || st.contains(.typeiTunesSynced) {
+            return true
+        }
+        return !st.isEmpty && st != .typeUserLibrary
+    }
+
     static func extendedInfo(_ asset: PHAsset) -> (filename: String?, caption: String?, keywords: [String]) {
         if #available(macOS 27, *) {
             let ext = asset.extendedMetadata
@@ -133,8 +148,7 @@ public enum PhotoKitScanner {
             progress(ScanProgress(phase: "Scanning photos", fraction: 0.14, detail: "Building lightweight image index…"))
             var rawAssetMap: [String: PHAsset] = [:]
             if let rawCol = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumRAW, options: nil).firstObject {
-                let opts = PHFetchOptions()
-                opts.includeHiddenAssets = true
+                let opts = PhotoKitHelpers.baseFetchOptions(includeHidden: thresholds.includeHiddenAssets)
                 let rawFetch = PHAsset.fetchAssets(in: rawCol, options: opts)
                 for i in 0..<rawFetch.count {
                     autoreleasepool {
@@ -144,8 +158,7 @@ public enum PhotoKitScanner {
                 }
             }
 
-            let imageOpts = PHFetchOptions()
-            imageOpts.includeHiddenAssets = false
+            let imageOpts = PhotoKitHelpers.baseFetchOptions(includeHidden: thresholds.includeHiddenAssets)
             imageOpts.includeAllBurstAssets = false
             if #available(macOS 27, *) {
                 imageOpts.prefetchAssetExtendedMetadata = true
@@ -168,7 +181,16 @@ public enum PhotoKitScanner {
                         nativeBurstIds.insert(bid)
                     }
                     let extInfo = PhotoKitHelpers.extendedInfo(asset)
-                    let fname = extInfo.filename ?? ""
+                    var fname = extInfo.filename ?? ""
+                    var utiStr: String? = nil
+                    if fname.isEmpty {
+                        // macOS 14–26 fallback when extendedMetadata is unavailable
+                        let resources = PHAssetResource.assetResources(for: asset)
+                        if let best = resources.first(where: { $0.type == .photo }) ?? resources.first {
+                            fname = PhotoKitHelpers.resourceFilename(best)
+                            utiStr = PhotoKitHelpers.resourceUTI(best)
+                        }
+                    }
                     let extLower = (fname as NSString).pathExtension.lowercased()
 
                     if rawAssetMap[aid] != nil || PairingEngine.rawExtensions.contains(extLower) {
@@ -177,7 +199,7 @@ public enum PhotoKitScanner {
                         let entry = ImageIndexEntry(
                             id: aid,
                             filename: fname,
-                            uti: nil,
+                            uti: utiStr,
                             creationDate: asset.creationDate,
                             pixelWidth: asset.pixelWidth,
                             pixelHeight: asset.pixelHeight,
@@ -200,9 +222,7 @@ public enum PhotoKitScanner {
                             mp >= 15.0 ||
                             aspect >= 2.3 ||
                             fname.isEmpty
-                        if isLargeCandidate && !entry.isScreenshot {
-                            largePhotoCandidates.append(asset)
-                        } else if PairingEngine.largeCandidateExtensions.contains(extLower) {
+                        if !entry.isScreenshot && isLargeCandidate {
                             largePhotoCandidates.append(asset)
                         }
                     }
@@ -289,6 +309,9 @@ public enum PhotoKitScanner {
                             isHidden: asset.isHidden,
                             hasUserAdjustments: PhotoKitHelpers.hasUserAdjustments(asset),
                             isLivePhoto: asset.mediaSubtypes.contains(.photoLive),
+                            isSpatial: asset.mediaSubtypes.contains(.spatialMedia),
+                            isHDR: asset.mediaSubtypes.contains(.photoHDR),
+                            isSharedOrSynced: PhotoKitHelpers.isSharedOrSynced(asset),
                             canDelete: asset.canPerform(.delete),
                             albums: albums,
                             caption: extInfo.caption,
@@ -349,6 +372,7 @@ public enum PhotoKitScanner {
                         }
                     }
                     let nasURL = nasAvailable ? nasIndex.findBackup(filename: match.raw.filename, creationDate: match.raw.creationDate, expectedBytes: match.raw.bytes) : nil
+                    let compNasURL = nasAvailable ? nasIndex.findBackup(filename: compName, creationDate: match.jpeg.creationDate, expectedBytes: compBytes) : nil
                     let totalBytes = match.raw.bytes + compBytes
                     items.append(MediaItem(
                         id: "pair:\(match.raw.id)",
@@ -372,15 +396,17 @@ public enum PhotoKitScanner {
                         metadataToSync: match.metadataToSync,
                         isFavorite: match.raw.isFavorite,
                         isHidden: match.raw.isHidden,
-                        hasUserAdjustments: match.raw.hasUserAdjustments,
+                        hasUserAdjustments: match.raw.hasUserAdjustments || match.jpeg.hasUserAdjustments,
                         isLivePhoto: match.raw.isLivePhoto,
+                        isSharedOrSynced: assetById[match.raw.id].map(PhotoKitHelpers.isSharedOrSynced) ?? false,
                         canDelete: match.raw.canDelete,
                         albums: match.raw.albums,
                         caption: match.raw.caption,
                         keywords: match.raw.keywords,
                         hasLocation: match.raw.hasLocation,
                         nasBackupPath: nasURL?.path,
-                        nasBackupVerified: nasURL != nil
+                        nasBackupVerified: nasURL != nil,
+                        companionNasBackupPath: compNasURL?.path
                     ))
                     rapidShots.append(BurstShotInput(
                         primaryAssetId: match.raw.id,
@@ -420,6 +446,7 @@ public enum PhotoKitScanner {
                         isHidden: raw.isHidden,
                         hasUserAdjustments: raw.hasUserAdjustments,
                         isLivePhoto: raw.isLivePhoto,
+                        isSharedOrSynced: unstackedRawAssets[raw.id].map(PhotoKitHelpers.isSharedOrSynced) ?? false,
                         canDelete: raw.canDelete,
                         albums: raw.albums,
                         caption: raw.caption,
@@ -449,9 +476,8 @@ public enum PhotoKitScanner {
             progress(ScanProgress(phase: "Hunting bursts", fraction: 0.58, detail: "Expanding \(nativeBurstIds.count) native bursts & clustering rapid-fire shots…"))
             for bid in nativeBurstIds.sorted() {
                 autoreleasepool {
-                    let bOpts = PHFetchOptions()
+                    let bOpts = PhotoKitHelpers.baseFetchOptions(includeHidden: thresholds.includeHiddenAssets)
                     bOpts.includeAllBurstAssets = true
-                    bOpts.includeHiddenAssets = true
                     let bAssets = PHAsset.fetchAssets(withBurstIdentifier: bid, options: bOpts)
                     var frames: [BurstFrame] = []
                     var mergedAlbums: [AlbumRef] = []
@@ -572,30 +598,32 @@ public enum PhotoKitScanner {
                             nasBackupPath: nasURL?.path
                         ))
                     }
-                    let totalBytes = updatedFrames.reduce(Int64(0)) { $0 + $1.bytes }
-                    let nasCount = updatedFrames.filter { $0.nasBackupPath != nil }.count
-                    cluster.burstFrames = updatedFrames
+                    let rankedFrames = BurstEngine.recomputeRapidFireKeepers(frames: updatedFrames)
+                    let cover = rankedFrames.first(where: \.isSuggestedKeep) ?? rankedFrames[0]
+                    let totalBytes = rankedFrames.reduce(Int64(0)) { $0 + $1.bytes }
+                    let nasCount = rankedFrames.filter { $0.nasBackupPath != nil }.count
+                    cluster.burstFrames = rankedFrames
                     let refreshed = MediaItem(
                         id: cluster.id,
                         category: .bursts,
-                        primaryAssetId: cluster.primaryAssetId,
+                        primaryAssetId: cover.id,
                         filename: cluster.filename,
                         fileExtension: cluster.fileExtension,
                         uti: cluster.uti,
                         creationDate: cluster.creationDate,
-                        pixelWidth: cluster.pixelWidth,
-                        pixelHeight: cluster.pixelHeight,
+                        pixelWidth: cover.pixelWidth,
+                        pixelHeight: cover.pixelHeight,
                         totalBytes: totalBytes,
                         primaryBytes: totalBytes,
                         burstKind: cluster.burstKind,
-                        burstFrames: updatedFrames,
+                        burstFrames: rankedFrames,
                         burstSpanSec: cluster.burstSpanSec,
                         isFavorite: cluster.isFavorite,
                         hasUserAdjustments: cluster.hasUserAdjustments,
                         canDelete: cluster.canDelete,
                         albums: cluster.albums,
-                        nasBackupPath: updatedFrames.first(where: { $0.nasBackupPath != nil })?.nasBackupPath,
-                        nasBackupVerified: nasCount == updatedFrames.count && nasCount > 0
+                        nasBackupPath: rankedFrames.first(where: { $0.nasBackupPath != nil })?.nasBackupPath,
+                        nasBackupVerified: nasCount == rankedFrames.count && nasCount > 0
                     )
                     items.append(refreshed)
                 }
@@ -648,6 +676,9 @@ public enum PhotoKitScanner {
                         hasUserAdjustments: PhotoKitHelpers.hasUserAdjustments(asset),
                         isLivePhoto: asset.mediaSubtypes.contains(.photoLive),
                         isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot),
+                        isSpatial: asset.mediaSubtypes.contains(.spatialMedia),
+                        isHDR: asset.mediaSubtypes.contains(.photoHDR),
+                        isSharedOrSynced: PhotoKitHelpers.isSharedOrSynced(asset),
                         canDelete: asset.canPerform(.delete),
                         albums: assetAlbums[aid] ?? [],
                         caption: extInfo.caption,
@@ -665,8 +696,7 @@ public enum PhotoKitScanner {
 
             // Step 6: Measure Huge Videos (cache >= 50 MB)
             progress(ScanProgress(phase: "Measuring videos", fraction: 0.85, detail: "Scanning video library…"))
-            let vidOpts = PHFetchOptions()
-            vidOpts.includeHiddenAssets = false
+            let vidOpts = PhotoKitHelpers.baseFetchOptions(includeHidden: thresholds.includeHiddenAssets)
             let allVideos = PHAsset.fetchAssets(with: .video, options: vidOpts)
             let totalVideos = allVideos.count
             let vStep = max(1, totalVideos / 25)
@@ -723,6 +753,9 @@ public enum PhotoKitScanner {
                         isCinematic: subtypes.contains(.videoCinematic),
                         isScreenRecording: screenRecIds.contains(aid),
                         isHighBitrate: bitrate >= 80.0,
+                        isSpatial: subtypes.contains(.spatialMedia),
+                        isHDR: false,
+                        isSharedOrSynced: PhotoKitHelpers.isSharedOrSynced(asset),
                         canDelete: asset.canPerform(.delete),
                         albums: assetAlbums[aid] ?? [],
                         hasLocation: asset.location != nil,

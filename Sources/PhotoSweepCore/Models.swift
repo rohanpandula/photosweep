@@ -91,7 +91,7 @@ public enum CleanupCategory: String, CaseIterable, Codable, Identifiable, Sendab
         case .rawPlusJpeg: return .stripRaw
         case .hugeVideos: return .delete
         case .largePhotos: return .downscale
-        case .bursts: return .delete
+        case .bursts: return .keepBestDeleteRest
         case .standaloneRaw: return .downscale
         }
     }
@@ -101,7 +101,7 @@ public enum CleanupCategory: String, CaseIterable, Codable, Identifiable, Sendab
         case .rawPlusJpeg: return "Strip RAW"
         case .hugeVideos: return "Delete"
         case .largePhotos: return "Downscale"
-        case .bursts: return "Delete Rest"
+        case .bursts: return "Keep Best"
         case .standaloneRaw: return "Convert"
         }
     }
@@ -141,6 +141,8 @@ public enum CullDecision: String, Codable, Sendable, Hashable {
     case keep
     case stripRaw
     case downscale
+    case transcodeVideo
+    case keepBestDeleteRest
     case delete
     case archiveAndDelete
     case archiveOnly
@@ -148,7 +150,7 @@ public enum CullDecision: String, Codable, Sendable, Hashable {
 
     public var isQueuedForExecution: Bool {
         switch self {
-        case .stripRaw, .downscale, .delete, .archiveAndDelete, .archiveOnly, .stageAlbum:
+        case .stripRaw, .downscale, .transcodeVideo, .keepBestDeleteRest, .delete, .archiveAndDelete, .archiveOnly, .stageAlbum:
             return true
         case .undecided, .keep:
             return false
@@ -157,7 +159,7 @@ public enum CullDecision: String, Codable, Sendable, Hashable {
 
     public var isDestructiveOrReplacing: Bool {
         switch self {
-        case .stripRaw, .downscale, .delete, .archiveAndDelete:
+        case .stripRaw, .downscale, .transcodeVideo, .keepBestDeleteRest, .delete, .archiveAndDelete:
             return true
         case .undecided, .keep, .archiveOnly, .stageAlbum:
             return false
@@ -170,9 +172,11 @@ public enum CullDecision: String, Codable, Sendable, Hashable {
         case .keep: return "Keep"
         case .stripRaw: return "Strip RAW"
         case .downscale: return "Downscale"
+        case .transcodeVideo: return "Transcode HEVC"
+        case .keepBestDeleteRest: return "Keep Best · Del Rest"
         case .delete: return "Delete"
-        case .archiveAndDelete: return "Archive + Delete"
-        case .archiveOnly: return "Archive Only"
+        case .archiveAndDelete: return "Move & Delete"
+        case .archiveOnly: return "Export Copy"
         case .stageAlbum: return "Stage Album"
         }
     }
@@ -183,9 +187,11 @@ public enum CullDecision: String, Codable, Sendable, Hashable {
         case .keep: return "KEEP"
         case .stripRaw: return "STRIP"
         case .downscale: return "SCALE"
+        case .transcodeVideo: return "HEVC"
+        case .keepBestDeleteRest: return "BEST"
         case .delete: return "DEL"
-        case .archiveAndDelete: return "ARC+DEL"
-        case .archiveOnly: return "ARC"
+        case .archiveAndDelete: return "MOVE+DEL"
+        case .archiveOnly: return "EXPORT"
         case .stageAlbum: return "STAGE"
         }
     }
@@ -275,6 +281,45 @@ public struct DownscalePreset: Codable, Hashable, Sendable {
     }
 }
 
+public struct VideoTranscodePreset: Codable, Hashable, Sendable {
+    public enum ResolutionCap: String, CaseIterable, Codable, Identifiable, Sendable {
+        case keep4K
+        case cap1080p
+
+        public var id: String { rawValue }
+        public var label: String {
+            switch self {
+            case .keep4K: return "4K HEVC"
+            case .cap1080p: return "1080p HEVC"
+            }
+        }
+    }
+
+    public var resolutionCap: ResolutionCap
+    public var requireArchiveBeforeReplace: Bool
+
+    public init(resolutionCap: ResolutionCap = .keep4K, requireArchiveBeforeReplace: Bool = true) {
+        self.resolutionCap = resolutionCap
+        self.requireArchiveBeforeReplace = requireArchiveBeforeReplace
+    }
+
+    public var summaryLabel: String {
+        resolutionCap.label
+    }
+
+    public func estimatedOutputBytes(for item: MediaItem) -> Int64 {
+        let src = max(Int64(1), item.totalBytes)
+        let targetMbps: Double = resolutionCap == .keep4K ? 14.0 : 6.5
+        let est: Int64
+        if item.durationSec > 0.5 {
+            est = Int64((targetMbps * 1_000_000.0 / 8.0) * item.durationSec)
+        } else {
+            est = Int64(Double(src) * 0.30)
+        }
+        return min(Int64(Double(src) * 0.85), max(Int64(1_000_000), est))
+    }
+}
+
 public struct ThresholdConfig: Codable, Hashable, Sendable {
     public var minVideoMB: Int
     public var minLargePhotoMB: Int
@@ -283,6 +328,7 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
     public var burstMaxGapSec: Double
     public var burstMinFrames: Int
     public var deepScanAllPhotos: Bool
+    public var includeHiddenAssets: Bool
     public var nasPhotosPath: String
 
     public init(
@@ -293,6 +339,7 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
         burstMaxGapSec: Double = 2.0,
         burstMinFrames: Int = 4,
         deepScanAllPhotos: Bool = false,
+        includeHiddenAssets: Bool = false,
         nasPhotosPath: String = "/Volumes/Media/Photos"
     ) {
         self.minVideoMB = minVideoMB
@@ -302,6 +349,7 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
         self.burstMaxGapSec = burstMaxGapSec
         self.burstMinFrames = burstMinFrames
         self.deepScanAllPhotos = deepScanAllPhotos
+        self.includeHiddenAssets = includeHiddenAssets
         self.nasPhotosPath = nasPhotosPath
     }
 
@@ -423,6 +471,9 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     public let isCinematic: Bool
     public let isScreenRecording: Bool
     public let isHighBitrate: Bool
+    public let isSpatial: Bool
+    public let isHDR: Bool
+    public let isSharedOrSynced: Bool
     public let canDelete: Bool
 
     // Metadata & Grouping
@@ -435,6 +486,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     // Unraid icloudpd NAS Backup Status
     public var nasBackupPath: String?
     public var nasBackupVerified: Bool
+    public var companionNasBackupPath: String?
 
     public init(
         id: String,
@@ -477,6 +529,9 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         isCinematic: Bool = false,
         isScreenRecording: Bool = false,
         isHighBitrate: Bool = false,
+        isSpatial: Bool = false,
+        isHDR: Bool = false,
+        isSharedOrSynced: Bool = false,
         canDelete: Bool = true,
         duplicateGroupId: String? = nil,
         albums: [AlbumRef] = [],
@@ -484,7 +539,8 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         keywords: [String] = [],
         hasLocation: Bool = false,
         nasBackupPath: String? = nil,
-        nasBackupVerified: Bool = false
+        nasBackupVerified: Bool = false,
+        companionNasBackupPath: String? = nil
     ) {
         self.id = id
         self.category = category
@@ -533,6 +589,9 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         self.isCinematic = isCinematic
         self.isScreenRecording = isScreenRecording
         self.isHighBitrate = isHighBitrate
+        self.isSpatial = isSpatial
+        self.isHDR = isHDR
+        self.isSharedOrSynced = isSharedOrSynced
         self.canDelete = canDelete
         self.duplicateGroupId = duplicateGroupId
         self.albums = albums
@@ -541,6 +600,18 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         self.hasLocation = hasLocation
         self.nasBackupPath = nasBackupPath
         self.nasBackupVerified = nasBackupVerified
+        self.companionNasBackupPath = companionNasBackupPath
+    }
+
+    public var companionNasBackedUp: Bool {
+        companionNasBackupPath != nil
+    }
+
+    public var allResourcesNasVerified: Bool {
+        if category == .rawPlusJpeg && rawPairKind == .separate {
+            return nasBackupVerified && companionNasBackedUp
+        }
+        return nasBackupVerified
     }
 
     public var isRawPrimary: Bool {
@@ -549,12 +620,20 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
 
     public var guardrailWarnings: [String] {
         var warnings: [String] = []
+        if isSharedOrSynced { warnings.append("Shared/Synced") }
         if hasUserAdjustments { warnings.append("User Edited") }
         if isRawPrimary { warnings.append("RAW Primary") }
         if isLivePhoto { warnings.append("Live Photo") }
+        if isSpatial { warnings.append("Spatial") }
+        if isHDR { warnings.append("HDR") }
+        if category == .bursts && burstKind == .cameraRapidFire { warnings.append("Review Keepers") }
         if matchConfidence == .medium { warnings.append(matchReasonLabel ?? "Review Match") }
         if !canDelete { warnings.append("Read-Only") }
         return warnings
+    }
+
+    public var isProtectedVideoSubtypeForTranscode: Bool {
+        isSlomo || isCinematic || isSpatial || isHDR || isTimelapse || isScreenRecording
     }
 
     public var matchReasonLabel: String? {
@@ -568,11 +647,25 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
 
     public var isSafeDefault: Bool {
         guard canDelete else { return false }
+        if isSharedOrSynced { return false }
         if hasUserAdjustments { return false }
         if category == .rawPlusJpeg && matchConfidence == .medium { return false }
         if category == .largePhotos && isLivePhoto { return false }
         if category == .standaloneRaw && isLivePhoto { return false }
+        if category == .bursts && burstKind == .cameraRapidFire { return false }
         return true
+    }
+
+    public func effectiveKeeperIds(overrides: Set<String>? = nil) -> Set<String> {
+        if let overrides, !overrides.isEmpty {
+            let valid = Set(burstFrames.map(\.id))
+            let filtered = overrides.intersection(valid)
+            if !filtered.isEmpty { return filtered }
+        }
+        let suggested = Set(burstFrames.filter(\.isSuggestedKeep).map(\.id))
+        if !suggested.isEmpty { return suggested }
+        if let first = burstFrames.first { return [first.id] }
+        return []
     }
 
     public func defaultReclaimableBytes(preset: DownscalePreset) -> Int64 {
@@ -584,23 +677,27 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         case .largePhotos, .standaloneRaw:
             return max(Int64(0), primaryBytes - preset.estimatedOutputBytes(for: self))
         case .bursts:
-            let nonKeepBytes = burstFrames.filter { !$0.isSuggestedKeep }.reduce(Int64(0)) { $0 + $1.bytes }
-            return nonKeepBytes
+            let keepers = effectiveKeeperIds()
+            return burstFrames.filter { !keepers.contains($0.id) }.reduce(Int64(0)) { $0 + $1.bytes }
         }
     }
 
     public func reclaimableBytes(
         for decision: CullDecision,
         preset: DownscalePreset,
-        frameDecisions: [String: CullDecision] = [:]
+        videoPreset: VideoTranscodePreset = VideoTranscodePreset(),
+        keeperIds: Set<String>? = nil
     ) -> Int64 {
         if category == .bursts {
-            let deletedFrameBytes = burstFrames.reduce(Int64(0)) { sum, frame in
-                sum + (frameDecisions[frame.id] == .delete ? frame.bytes : 0)
+            switch decision {
+            case .keepBestDeleteRest:
+                let keepers = effectiveKeeperIds(overrides: keeperIds)
+                return burstFrames.filter { !keepers.contains($0.id) }.reduce(Int64(0)) { $0 + $1.bytes }
+            case .delete, .archiveAndDelete:
+                return totalBytes
+            case .undecided, .keep, .archiveOnly, .stageAlbum, .stripRaw, .downscale, .transcodeVideo:
+                return 0
             }
-            if deletedFrameBytes > 0 { return deletedFrameBytes }
-            if decision == .delete { return totalBytes }
-            return 0
         }
 
         switch decision {
@@ -608,9 +705,11 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
             return category == .rawPlusJpeg ? primaryBytes : 0
         case .downscale:
             return max(Int64(0), primaryBytes - preset.estimatedOutputBytes(for: self))
+        case .transcodeVideo:
+            return category == .hugeVideos ? max(Int64(0), totalBytes - videoPreset.estimatedOutputBytes(for: self)) : 0
         case .delete, .archiveAndDelete:
             return totalBytes
-        case .undecided, .keep, .archiveOnly, .stageAlbum:
+        case .undecided, .keep, .archiveOnly, .stageAlbum, .keepBestDeleteRest:
             return 0
         }
     }
@@ -750,37 +849,65 @@ public struct AuditSnapshot: Codable, Sendable {
 
 // MARK: - Execution & Receipts
 
+public struct ExportedResourceRecord: Codable, Hashable, Sendable {
+    public let filename: String
+    public let resourceType: String
+    public let bytes: Int64
+    public let sha256: String
+    public let outputPath: String
+
+    public init(filename: String, resourceType: String, bytes: Int64, sha256: String, outputPath: String) {
+        self.filename = filename
+        self.resourceType = resourceType
+        self.bytes = bytes
+        self.sha256 = sha256
+        self.outputPath = outputPath
+    }
+}
+
 public struct ActionExecutionOptions: Codable, Sendable {
     public var dryRun: Bool
     public var canary: Bool
     public var allowEdited: Bool
     public var allowLivePhotos: Bool
+    public var allowSharedAssets: Bool
     public var syncMetadataOnSeparatePair: Bool
     public var stageAlbumName: String
+    public var maxBatchSize: Int
+    public var minLocalFreeDiskGB: Int
     public var backupDirectory: URL?
     public var archiveDirectory: URL?
     public var downscalePreset: DownscalePreset
+    public var videoTranscodePreset: VideoTranscodePreset
 
     public init(
         dryRun: Bool = true,
         canary: Bool = false,
         allowEdited: Bool = false,
         allowLivePhotos: Bool = false,
+        allowSharedAssets: Bool = false,
         syncMetadataOnSeparatePair: Bool = true,
         stageAlbumName: String = "PhotoSweep Review",
+        maxBatchSize: Int = 25,
+        minLocalFreeDiskGB: Int = 10,
         backupDirectory: URL? = nil,
         archiveDirectory: URL? = nil,
-        downscalePreset: DownscalePreset = DownscalePreset()
+        downscalePreset: DownscalePreset = DownscalePreset(),
+        videoTranscodePreset: VideoTranscodePreset = VideoTranscodePreset()
     ) {
         self.dryRun = dryRun
         self.canary = canary
         self.allowEdited = allowEdited
         self.allowLivePhotos = allowLivePhotos
+        self.allowSharedAssets = allowSharedAssets
         self.syncMetadataOnSeparatePair = syncMetadataOnSeparatePair
         self.stageAlbumName = stageAlbumName
+        self.maxBatchSize = maxBatchSize
+        self.minLocalFreeDiskGB = minLocalFreeDiskGB
         self.backupDirectory = backupDirectory
         self.archiveDirectory = archiveDirectory
         self.downscalePreset = downscalePreset
+        self.videoTranscodePreset = videoTranscodePreset
     }
 }
 
@@ -800,6 +927,8 @@ public struct ActionItemOutcome: Codable, Hashable, Identifiable, Sendable {
     public let bytesReclaimed: Int64
     public let sha256: String?
     public let outputPath: String?
+    public let exportedResources: [ExportedResourceRecord]?
+    public let replacementAssetId: String?
 
     public init(
         id: String,
@@ -809,7 +938,9 @@ public struct ActionItemOutcome: Codable, Hashable, Identifiable, Sendable {
         detail: String,
         bytesReclaimed: Int64 = 0,
         sha256: String? = nil,
-        outputPath: String? = nil
+        outputPath: String? = nil,
+        exportedResources: [ExportedResourceRecord]? = nil,
+        replacementAssetId: String? = nil
     ) {
         self.id = id
         self.filename = filename
@@ -819,6 +950,8 @@ public struct ActionItemOutcome: Codable, Hashable, Identifiable, Sendable {
         self.bytesReclaimed = bytesReclaimed
         self.sha256 = sha256
         self.outputPath = outputPath
+        self.exportedResources = exportedResources
+        self.replacementAssetId = replacementAssetId
     }
 }
 
@@ -857,8 +990,10 @@ public struct ActionReceipt: Codable, Hashable, Identifiable, Sendable {
 public struct QueueSummary: Hashable, Sendable {
     public var stripRawCount: Int = 0
     public var downscaleCount: Int = 0
+    public var transcodeVideoCount: Int = 0
+    public var burstKeepBestCount: Int = 0
+    public var burstKeepBestFrameCount: Int = 0
     public var deleteCount: Int = 0
-    public var burstFrameDeleteCount: Int = 0
     public var archiveAndDeleteCount: Int = 0
     public var archiveOnlyCount: Int = 0
     public var stageAlbumCount: Int = 0
@@ -868,7 +1003,7 @@ public struct QueueSummary: Hashable, Sendable {
     public var estimatedBytesReclaimed: Int64 = 0
 
     public var totalQueuedActions: Int {
-        stripRawCount + downscaleCount + deleteCount + burstFrameDeleteCount + archiveAndDeleteCount + archiveOnlyCount + stageAlbumCount
+        stripRawCount + downscaleCount + transcodeVideoCount + burstKeepBestCount + deleteCount + archiveAndDeleteCount + archiveOnlyCount + stageAlbumCount
     }
 
     public init() {}

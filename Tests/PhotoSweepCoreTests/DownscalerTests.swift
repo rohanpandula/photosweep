@@ -153,4 +153,14 @@ final class DownscalerTests: XCTestCase {
         let gps = outProps[kCGImagePropertyGPSDictionary as String] as? [String: Any]
         XCTAssertEqual(gps?[kCGImagePropertyGPSLatitude as String] as? Double ?? 0, 37.7749, accuracy: 0.001)
     }
+
+    func testVerifyImageFileRejectsCorruptFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ps_corrupt_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let badURL = dir.appendingPathComponent("corrupt.jpg")
+        try Data(repeating: 0xFF, count: 4096).write(to: badURL)
+        XCTAssertNil(Downscaler.verifyImageFile(at: badURL))
+    }
 }

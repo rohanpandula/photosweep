@@ -255,6 +255,44 @@ public enum BurstEngine {
         )
     }
 
+    /// Recomputes suggested keepers after real PhotoKit byte sizes are loaded for rapid-fire clusters.
+    public static func recomputeRapidFireKeepers(frames: [BurstFrame]) -> [BurstFrame] {
+        guard !frames.isEmpty else { return frames }
+        let hasFavOrEdited = frames.contains { $0.isFavorite || $0.hasUserAdjustments }
+        let maxBytes = frames.map(\.bytes).max() ?? 0
+        var assignedFallback = false
+
+        return frames.map { f in
+            let keep: Bool
+            if hasFavOrEdited {
+                keep = f.isFavorite || f.hasUserAdjustments
+            } else if !assignedFallback && (maxBytes == 0 || f.bytes == maxBytes) {
+                keep = true
+                assignedFallback = true
+            } else {
+                keep = false
+            }
+            return BurstFrame(
+                id: f.id,
+                companionAssetId: f.companionAssetId,
+                filename: f.filename,
+                companionFilename: f.companionFilename,
+                uti: f.uti,
+                creationDate: f.creationDate,
+                bytes: f.bytes,
+                pixelWidth: f.pixelWidth,
+                pixelHeight: f.pixelHeight,
+                isAutoPick: f.isAutoPick,
+                isUserPick: f.isUserPick,
+                isSuggestedKeep: keep,
+                isFavorite: f.isFavorite,
+                hasUserAdjustments: f.hasUserAdjustments,
+                canDelete: f.canDelete,
+                nasBackupPath: f.nasBackupPath
+            )
+        }
+    }
+
     private static func computeSpan(frames: [BurstFrame]) -> Double {
         let dates = frames.compactMap(\.creationDate)
         guard let minD = dates.min(), let maxD = dates.max() else { return 0 }

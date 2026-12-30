@@ -23,7 +23,9 @@ struct GridBrowseView: View {
                                 item: item,
                                 isSelected: vm.selectedItemId == item.id,
                                 decision: vm.effectiveDecision(for: item),
-                                frameDeleteCount: vm.burstFrameDecisions[item.id]?.values.filter { $0 == .delete }.count ?? 0,
+                                burstDeleteFrameCount: item.category == .bursts
+                                    ? item.burstFrames.count - vm.effectiveKeeperIds(for: item).count
+                                    : 0,
                                 preset: vm.downscalePreset,
                                 demoMode: vm.demoMode,
                                 onSelect: {
@@ -137,16 +139,20 @@ struct GridBrowseView: View {
                     .controlSize(.small)
                     .frame(width: 98)
 
+                    let eligible = vm.eligibleQuickQueueItems()
                     Menu {
-                        Button("Queue Safe Visible (\(vm.filteredItems.filter(\.isSafeDefault).count))") {
+                        Button("Queue \(eligible.count) Undecided: \(vm.quickQueueActionLabel)") {
                             vm.queueSafeVisible()
                         }
-                        Button("Queue Top 50 Safe") {
+                        .disabled(eligible.isEmpty)
+                        Button("Queue Top 50 (\(min(50, eligible.count))): \(vm.quickQueueActionLabel)") {
                             vm.queueSafeVisible(limit: 50)
                         }
-                        Button("Queue Top 250 Safe") {
+                        .disabled(eligible.isEmpty)
+                        Button("Queue Top 250 (\(min(250, eligible.count))): \(vm.quickQueueActionLabel)") {
                             vm.queueSafeVisible(limit: 250)
                         }
+                        .disabled(eligible.isEmpty)
                     } label: {
                         Label("Quick Queue", systemImage: "checklist")
                             .font(.system(size: 11, weight: .semibold))
@@ -198,11 +204,35 @@ struct GridBrowseView: View {
                                 } label: {
                                     Text("\(bucket.label) · \(ByteFmt.compact(bucket.bytes))")
                                         .font(.system(size: 10, weight: active ? .semibold : .regular).monospacedDigit())
-                                        .foregroundStyle(active ? Darkroom.textPrimary : Darkroom.textTertiary)
+                                        .foregroundStyle(active ? Darkroom.textPrimary : Darkroom.textSecondary)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
                                         .background(Capsule().fill(active ? Color.white.opacity(0.14) : Color.clear))
                                         .overlay(Capsule().strokeBorder(Darkroom.border, lineWidth: 0.75))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if !bd.byAlbum.isEmpty {
+                            Divider().frame(height: 12).overlay(Darkroom.border)
+                            ForEach(bd.byAlbum) { bucket in
+                                let active = vm.criteria.albumFilter == bucket.key
+                                Button {
+                                    vm.criteria.albumFilter = active ? nil : bucket.key
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "rectangle.stack")
+                                            .font(.system(size: 8.5))
+                                        Text(bucket.label)
+                                            .font(.system(size: 10, weight: active ? .semibold : .regular))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(active ? Darkroom.stripRaw : Darkroom.textSecondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(active ? Darkroom.stripRaw.opacity(0.18) : Color.clear))
+                                    .overlay(Capsule().strokeBorder(active ? Darkroom.stripRaw.opacity(0.55) : Darkroom.border, lineWidth: 0.75))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -228,19 +258,35 @@ struct GridBrowseView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Spacer()
             Image(systemName: vm.snapshot == nil ? "photo.stack" : "line.3.horizontal.decrease.circle")
-                .font(.system(size: 32))
+                .font(.system(size: 34))
                 .foregroundStyle(Darkroom.textTertiary)
             Text(vm.snapshot == nil ? "Ready to scan your Apple Photos library" : "No items match these filters")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Darkroom.textSecondary)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(Darkroom.textPrimary)
             Text(vm.snapshot == nil
-                 ? "PhotoSweep uses official PhotoKit metadata only — zero accidental iCloud downloads."
-                 : "Try widening size thresholds, clearing search, or switching Cull Status to All.")
+                 ? "PhotoSweep inspects metadata locally with zero accidental iCloud downloads.\nAll decisions stay in a pending queue until you review and apply them."
+                 : "Try widening size thresholds, clearing search, or switching Review Status to All.")
                 .font(.system(size: 12))
-                .foregroundStyle(Darkroom.textTertiary)
+                .foregroundStyle(Darkroom.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+            if vm.snapshot == nil {
+                Button {
+                    vm.requestAuthAndScan()
+                } label: {
+                    Label(vm.isAuthorized ? "Scan Library" : "Allow Photos Access & Scan", systemImage: vm.isAuthorized ? "magnifyingglass" : "lock.open.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Darkroom.stripRaw)
+                .foregroundStyle(.black)
+                .padding(.top, 4)
+            }
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -251,7 +297,7 @@ struct MediaCardView: View {
     let item: MediaItem
     let isSelected: Bool
     let decision: CullDecision
-    let frameDeleteCount: Int
+    let burstDeleteFrameCount: Int
     let preset: DownscalePreset
     let demoMode: Bool
     let onSelect: () -> Void
@@ -289,7 +335,12 @@ struct MediaCardView: View {
                         Spacer()
                         if decision != .undecided {
                             let label: String = {
-                                if item.category == .bursts && frameDeleteCount > 0 { return "DEL \(frameDeleteCount)" }
+                                if item.category == .bursts && decision == .keepBestDeleteRest {
+                                    return "BEST · -\(burstDeleteFrameCount)"
+                                }
+                                if item.category == .bursts && decision == .delete {
+                                    return "DEL ALL"
+                                }
                                 if decision == .downscale && item.category == .standaloneRaw { return "CONV" }
                                 return decision.shortLabel
                             }()
@@ -361,36 +412,81 @@ struct MediaCardView: View {
                     reclaimColor: reclaimBarColor
                 )
 
-                // Quick Cull Row
-                HStack(spacing: 4) {
-                    quickBtn("Keep", icon: "checkmark", color: Darkroom.keep, active: decision == .keep) {
+                // Simplified Quick Cull Row: 2 primary buttons + compact overflow menu
+                HStack(spacing: 6) {
+                    quickLabeledBtn("Keep", icon: "checkmark", color: Darkroom.keep, active: decision == .keep) {
                         onAction(decision == .keep ? .undecided : .keep)
                     }
                     if item.category == .rawPlusJpeg {
-                        quickBtn("Strip", icon: "scissors", color: Darkroom.stripRaw, active: decision == .stripRaw) {
+                        quickLabeledBtn("Strip RAW", icon: "scissors", color: Darkroom.stripRaw, active: decision == .stripRaw) {
                             onAction(decision == .stripRaw ? .undecided : .stripRaw)
                         }
                     } else if item.category == .largePhotos {
-                        quickBtn("Scale", icon: "arrow.down.right.and.arrow.up.left", color: Darkroom.downscale, active: decision == .downscale) {
+                        quickLabeledBtn("Downscale", icon: "arrow.down.right.and.arrow.up.left", color: Darkroom.downscale, active: decision == .downscale) {
                             onAction(decision == .downscale ? .undecided : .downscale)
                         }
                     } else if item.category == .standaloneRaw {
-                        quickBtn("Convert", icon: "wand.and.stars", color: Darkroom.rawOnly, active: decision == .downscale) {
+                        quickLabeledBtn("Convert", icon: "wand.and.stars", color: Darkroom.rawOnly, active: decision == .downscale) {
                             onAction(decision == .downscale ? .undecided : .downscale)
                         }
                     } else if item.category == .bursts {
-                        quickBtn("Cull", icon: "square.stack", color: Darkroom.stage, active: frameDeleteCount > 0) {
-                            onAction(.delete)
+                        quickLabeledBtn("Keep Best", icon: "sparkles", color: Darkroom.stage, active: decision == .keepBestDeleteRest) {
+                            onAction(decision == .keepBestDeleteRest ? .undecided : .keepBestDeleteRest)
+                        }
+                    } else {
+                        quickLabeledBtn("Move+Del", icon: "arrow.up.right.square", color: Darkroom.moveAndDelete, active: decision == .archiveAndDelete) {
+                            onAction(decision == .archiveAndDelete ? .undecided : .archiveAndDelete)
                         }
                     }
-                    if item.category != .bursts {
-                        quickBtn("Del", icon: "trash", color: Darkroom.delete, active: decision == .delete) {
+
+                    Menu {
+                        if item.category == .hugeVideos && !item.isProtectedVideoSubtypeForTranscode {
+                            Button {
+                                onAction(decision == .transcodeVideo ? .undecided : .transcodeVideo)
+                            } label: {
+                                Label(decision == .transcodeVideo ? "Clear HEVC Transcode" : "Transcode → HEVC (H)", systemImage: "film.stack")
+                            }
+                        }
+                        if item.category != .hugeVideos {
+                            Button {
+                                onAction(decision == .archiveAndDelete ? .undecided : .archiveAndDelete)
+                            } label: {
+                                Label(decision == .archiveAndDelete ? "Clear Move & Delete" : "Move & Delete (R)", systemImage: "arrow.up.right.square")
+                            }
+                        }
+                        Button(role: .destructive) {
                             onAction(decision == .delete ? .undecided : .delete)
+                        } label: {
+                            Label(
+                                item.category == .bursts
+                                    ? (decision == .delete ? "Clear Delete Burst" : "Delete Entire Burst (X)")
+                                    : (decision == .delete ? "Clear Delete" : "Delete from Photos (X)"),
+                                systemImage: "trash"
+                            )
                         }
+                        Button {
+                            onAction(decision == .stageAlbum ? .undecided : .stageAlbum)
+                        } label: {
+                            Label(decision == .stageAlbum ? "Clear Stage" : "Stage to Review Album (S)", systemImage: "folder.badge.plus")
+                        }
+                        if decision != .undecided {
+                            Divider()
+                            Button("Clear Decision (E)") {
+                                onAction(.undecided)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Darkroom.textSecondary)
+                            .frame(width: 28, height: 24)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Darkroom.elevated))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Darkroom.border, lineWidth: 0.75))
                     }
-                    quickBtn("Stage", icon: "folder.badge.plus", color: Darkroom.stage, active: decision == .stageAlbum) {
-                        onAction(decision == .stageAlbum ? .undecided : .stageAlbum)
-                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 28)
+                    .help("More actions (R Move+Del, X Delete, S Stage, E Clear)")
                 }
                 .padding(.top, 2)
             }
@@ -477,14 +573,20 @@ struct MediaCardView: View {
         }
     }
 
-    private func quickBtn(_ title: String, icon: String, color: Color, active: Bool, action: @escaping () -> Void) -> some View {
+    private func quickLabeledBtn(_ title: String, icon: String, color: Color, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 9.5, weight: .semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
-                .foregroundStyle(active ? Color.black.opacity(0.9) : color.opacity(0.9))
-                .background(RoundedRectangle(cornerRadius: 5).fill(active ? color : color.opacity(0.11)))
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .bold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 24)
+            .foregroundStyle(active ? Color.black.opacity(0.92) : color)
+            .background(RoundedRectangle(cornerRadius: 6).fill(active ? color : color.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(color.opacity(active ? 0 : 0.3), lineWidth: 0.75))
         }
         .buttonStyle(.plain)
         .help(title)

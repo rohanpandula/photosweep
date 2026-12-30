@@ -67,7 +67,7 @@ enum SnapshotHarness {
             if let nb = vm.filteredItems.first(where: { $0.burstKind == .nativeAppleBurst }) {
                 vm.selectedItemId = nb.id
                 vm.selectedBurstFrameId = nb.burstFrames[4].id
-                vm.keepPickedAndQueueRestForBurst(itemId: nb.id)
+                vm.setDecision(.keepBestDeleteRest, for: nb.id, advanceIfAppropriate: false)
             }
             vm.viewMode = .loupe
             render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("05_bursts_culler_1440x900.png"))
@@ -83,21 +83,21 @@ enum SnapshotHarness {
             render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("06_scanning_transient_1440x900.png"))
         }
 
-        // 7. Apply Queue Sheet (720x600)
+        // 7. Apply Queue Sheet (720x680)
         do {
             let vm = makeVM()
             vm.decisions["mock-raw-2"] = .stripRaw // edited item to show guardrail count
             vm.lastReceipt = MockLibraryGenerator.makeSampleReceipts().first
-            render(ApplyQueueSheet(vm: vm).preferredColorScheme(.dark), size: CGSize(width: 720, height: 600), to: outputDirectory.appendingPathComponent("07_apply_sheet_720x600.png"))
+            render(ApplyQueueSheet(vm: vm).preferredColorScheme(.dark), size: CGSize(width: 720, height: 680), to: outputDirectory.appendingPathComponent("07_apply_sheet_720x680.png"))
         }
 
-        // 8. Transient Active Apply Progress State (720x600)
+        // 8. Transient Active Apply Progress State (720x680)
         do {
             let vm = makeVM()
             vm.isApplying = true
             vm.applyFraction = 0.44
             vm.applyDetail = "Downscaling 2026-06-23_Portra400_120mm_Flatbed_Master_Scan_0002.TIF → HEIC (EXIF/GPS preserved)…"
-            render(ApplyQueueSheet(vm: vm).preferredColorScheme(.dark), size: CGSize(width: 720, height: 600), to: outputDirectory.appendingPathComponent("08_apply_progress_720x600.png"))
+            render(ApplyQueueSheet(vm: vm).preferredColorScheme(.dark), size: CGSize(width: 720, height: 680), to: outputDirectory.appendingPathComponent("08_apply_progress_720x680.png"))
         }
 
         // 9. Narrow Width Layout (1024x768)

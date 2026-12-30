@@ -81,26 +81,132 @@ final class FilterSortEngineTests: XCTestCase {
         guard let nb = mock.items.first(where: { $0.burstKind == .nativeAppleBurst }) else {
             return XCTFail("Missing native burst")
         }
-        var fMap: [String: CullDecision] = [:]
-        for f in nb.burstFrames {
-            fMap[f.id] = f.isSuggestedKeep ? .keep : .delete
-        }
         let summary = FilterSortEngine.summarizeQueue(
             items: mock.items,
-            decisions: [:],
-            frameDecisions: [nb.id: fMap],
+            decisions: [nb.id: .keepBestDeleteRest],
             preset: DownscalePreset()
         )
-        XCTAssertEqual(summary.burstFrameDeleteCount, nb.burstFrames.count - 2)
+        XCTAssertEqual(summary.burstKeepBestCount, 1)
+        XCTAssertEqual(summary.burstKeepBestFrameCount, nb.burstFrames.count - 2)
         XCTAssertGreaterThan(summary.estimatedBytesReclaimed, 0)
 
         let plan = FilterSortEngine.buildExecutionPlan(
             items: mock.items,
-            decisions: [:],
-            frameDecisions: [nb.id: fMap],
+            decisions: [nb.id: .keepBestDeleteRest],
             options: ActionExecutionOptions(dryRun: true, canary: true)
         )
         XCTAssertEqual(plan.actions.count, 1)
+        XCTAssertEqual(plan.actions[0].decision, .keepBestDeleteRest)
         XCTAssertEqual(plan.actions[0].targetBurstFrameIds.count, 1)
+
+        // Move & Delete applies to bursts too
+        let movePlan = FilterSortEngine.buildExecutionPlan(
+            items: mock.items,
+            decisions: [nb.id: .archiveAndDelete],
+            options: ActionExecutionOptions(dryRun: true, canary: false)
+        )
+        XCTAssertEqual(movePlan.actions.count, 1)
+        XCTAssertEqual(movePlan.actions[0].targetBurstFrameIds.count, nb.burstFrames.count)
+    }
+
+    func testCrossCategoryKeepProtectsOverlappingAssetFromDeletion() {
+        let sharedFrameId = "shared-asset-1"
+        let pairItem = MediaItem(
+            id: "pair:\(sharedFrameId)",
+            category: .rawPlusJpeg,
+            primaryAssetId: sharedFrameId,
+            companionAssetId: "shared-jpg-1",
+            filename: "IMG_1001.ARW",
+            companionFilename: "IMG_1001.JPG",
+            uti: "com.sony.arw-raw-image",
+            companionUti: "public.jpeg",
+            totalBytes: 70_000_000,
+            primaryBytes: 60_000_000,
+            companionBytes: 10_000_000,
+            rawPairKind: .separate
+        )
+        let burstItem = MediaItem(
+            id: "burst-1",
+            category: .bursts,
+            primaryAssetId: sharedFrameId,
+            filename: "BURST_1001",
+            uti: "com.sony.arw-raw-image",
+            totalBytes: 140_000_000,
+            burstKind: .cameraRapidFire,
+            burstFrames: [
+                BurstFrame(id: sharedFrameId, companionAssetId: "shared-jpg-1", filename: "IMG_1001.ARW", uti: "com.sony.arw-raw-image", creationDate: nil, bytes: 70_000_000, pixelWidth: 6000, pixelHeight: 4000, isSuggestedKeep: false),
+                BurstFrame(id: "other-frame-2", filename: "IMG_1002.ARW", uti: "com.sony.arw-raw-image", creationDate: nil, bytes: 70_000_000, pixelWidth: 6000, pixelHeight: 4000, isSuggestedKeep: true)
+            ]
+        )
+
+        let plan = FilterSortEngine.buildExecutionPlan(
+            items: [pairItem, burstItem],
+            decisions: [
+                pairItem.id: .keep,
+                burstItem.id: .delete
+            ],
+            options: ActionExecutionOptions(dryRun: true, canary: false)
+        )
+        XCTAssertEqual(plan.actions.count, 1)
+        XCTAssertEqual(plan.actions[0].targetBurstFrameIds, ["other-frame-2"])
+        XCTAssertTrue(plan.skippedOutcomes.contains(where: { $0.id == sharedFrameId && $0.detail.contains("Keep decision") }))
+    }
+
+    func testSharedLibraryTranscodeSubtypesBurstCanaryCapAndAlbumFilter() {
+        let shared = MediaItem(
+            id: "shared-1", category: .largePhotos, primaryAssetId: "shared-1",
+            filename: "SHARED.JPG", uti: "public.jpeg", totalBytes: 30_000_000,
+            isSharedOrSynced: true, albums: [AlbumRef(id: "a1", title: "Trip 2026")]
+        )
+        let slomo = MediaItem(
+            id: "vid-slomo", category: .hugeVideos, primaryAssetId: "vid-slomo",
+            filename: "SLOMO.MOV", uti: "com.apple.quicktime-movie", totalBytes: 900_000_000,
+            durationSec: 60, isSlomo: true
+        )
+        let normalVid = MediaItem(
+            id: "vid-ok", category: .hugeVideos, primaryAssetId: "vid-ok",
+            filename: "DRONE.MOV", uti: "com.apple.quicktime-movie", totalBytes: 1_200_000_000,
+            durationSec: 60, bitrateMbps: 160
+        )
+        let burst = MediaItem(
+            id: "burst-del", category: .bursts, primaryAssetId: "bf1",
+            filename: "BURST", uti: "public.jpeg", totalBytes: 30_000_000,
+            burstKind: .nativeAppleBurst,
+            burstFrames: [
+                BurstFrame(id: "bf1", filename: "1.JPG", uti: "public.jpeg", creationDate: nil, bytes: 10_000_000, pixelWidth: 4000, pixelHeight: 3000),
+                BurstFrame(id: "bf2", filename: "2.JPG", uti: "public.jpeg", creationDate: nil, bytes: 10_000_000, pixelWidth: 4000, pixelHeight: 3000),
+                BurstFrame(id: "bf3", filename: "3.JPG", uti: "public.jpeg", creationDate: nil, bytes: 10_000_000, pixelWidth: 4000, pixelHeight: 3000)
+            ]
+        )
+
+        let plan = FilterSortEngine.buildExecutionPlan(
+            items: [shared, slomo, normalVid],
+            decisions: [
+                "shared-1": .downscale,
+                "vid-slomo": .transcodeVideo,
+                "vid-ok": .transcodeVideo
+            ],
+            options: ActionExecutionOptions(dryRun: true, canary: false, allowSharedAssets: false)
+        )
+        XCTAssertEqual(plan.actions.map(\.id), ["vid-ok"])
+        XCTAssertEqual(plan.skippedOutcomes.count, 2)
+
+        // Canary on burst .delete MUST cap to exactly 1 frame
+        let burstCanary = FilterSortEngine.buildExecutionPlan(
+            items: [burst],
+            decisions: ["burst-del": .delete],
+            options: ActionExecutionOptions(dryRun: true, canary: true)
+        )
+        XCTAssertEqual(burstCanary.actions.count, 1)
+        XCTAssertEqual(burstCanary.actions[0].targetBurstFrameIds.count, 1)
+
+        // Album filter & breakdown
+        var c = FilterCriteria()
+        c.category = .largePhotos
+        c.albumFilter = "Trip 2026"
+        let filtered = FilterSortEngine.filterAndSort(items: [shared], decisions: [:], criteria: c, preset: DownscalePreset())
+        XCTAssertEqual(filtered.map(\.id), ["shared-1"])
+        let bd = FilterSortEngine.computeBreakdowns(items: [shared])
+        XCTAssertEqual(bd.byAlbum.first?.label, "Trip 2026")
     }
 }

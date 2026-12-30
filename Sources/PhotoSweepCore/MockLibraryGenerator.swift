@@ -78,7 +78,8 @@ public enum MockLibraryGenerator {
                 caption: "Studio portrait test",
                 hasLocation: true,
                 nasBackupPath: "/Volumes/Media/Photos/2026/09/12/HASS_A0001842.3FR",
-                nasBackupVerified: true
+                nasBackupVerified: true,
+                companionNasBackupPath: "/Volumes/Media/Photos/2026/09/12/HASS_A0001842.JPG"
             ),
             MediaItem(
                 id: "pair:mock-raw-4",

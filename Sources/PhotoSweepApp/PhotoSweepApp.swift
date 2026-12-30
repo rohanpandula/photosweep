@@ -18,13 +18,18 @@ struct PhotoSweepMain {
 
 struct PhotoSweepGUIApp: App {
     @StateObject private var vm: AppViewModel
+    private let streamDeckServer: StreamDeckServer
 
     init() {
         let isDemo = CommandLine.arguments.contains("--demo")
         let tempDir: URL? = isDemo
             ? FileManager.default.temporaryDirectory.appendingPathComponent("photosweep_demo_\(UUID().uuidString)", isDirectory: true)
             : nil
-        _vm = StateObject(wrappedValue: AppViewModel(demoMode: isDemo, storeDirectory: tempDir))
+        let model = AppViewModel(demoMode: isDemo, storeDirectory: tempDir)
+        _vm = StateObject(wrappedValue: model)
+        let server = StreamDeckServer(vm: model)
+        self.streamDeckServer = server
+        server.start()
     }
 
     var body: some Scene {

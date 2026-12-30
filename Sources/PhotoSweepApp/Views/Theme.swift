@@ -9,9 +9,9 @@ enum Darkroom {
     static let border = Color.white.opacity(0.08)
     static let borderStrong = Color.white.opacity(0.16)
 
-    static let textPrimary = Color(red: 0.92, green: 0.94, blue: 0.97)
-    static let textSecondary = Color(red: 0.61, green: 0.65, blue: 0.72)
-    static let textTertiary = Color(red: 0.44, green: 0.48, blue: 0.56)
+    static let textPrimary = Color(red: 0.93, green: 0.95, blue: 0.98)
+    static let textSecondary = Color(red: 0.68, green: 0.72, blue: 0.79)
+    static let textTertiary = Color(red: 0.56, green: 0.61, blue: 0.69)
 
     static let keep = Color(red: 0.16, green: 0.78, blue: 0.56)            // Emerald
     static let stripRaw = Color(red: 0.18, green: 0.83, blue: 0.75)        // Teal
@@ -20,14 +20,17 @@ enum Darkroom {
     static let rawOnly = Color(red: 0.98, green: 0.52, blue: 0.24)         // Studio Orange
     static let warning = Color(red: 0.96, green: 0.62, blue: 0.08)         // Amber
     static let delete = Color(red: 0.94, green: 0.29, blue: 0.30)          // Crimson
+    static let moveAndDelete = Color(red: 0.96, green: 0.42, blue: 0.22)   // Warm Orange-Red
     static let nas = Color(red: 0.35, green: 0.86, blue: 0.68)             // Mint
 
     static func color(for decision: CullDecision) -> Color {
         switch decision {
         case .keep: return keep
         case .stripRaw: return stripRaw
-        case .downscale: return downscale
-        case .delete, .archiveAndDelete: return delete
+        case .downscale, .transcodeVideo: return downscale
+        case .keepBestDeleteRest: return stage
+        case .delete: return delete
+        case .archiveAndDelete: return moveAndDelete
         case .archiveOnly, .stageAlbum: return stage
         case .undecided: return textSecondary
         }
@@ -51,10 +54,10 @@ struct PillBadge: View {
         HStack(spacing: 3) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 9, weight: .bold))
             }
             Text(text)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .lineLimit(1)
         }
         .foregroundStyle(filled ? Color.black.opacity(0.92) : color)
@@ -124,6 +127,11 @@ struct AsyncAssetThumbnail: View {
             }
         }
         .clipped()
+        .onChange(of: assetId) { _, _ in
+            image = nil
+            isInCloud = false
+            forceCloud = false
+        }
         .task(id: "\(assetId)_\(forceCloud)_\(Int(targetSize.width))") {
             if demoMode { return }
             isLoading = true

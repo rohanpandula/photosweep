@@ -118,6 +118,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $vm.showApplySheet) {
             ApplyQueueSheet(vm: vm)
+                .interactiveDismissDisabled(vm.isApplying)
         }
         .sheet(isPresented: $vm.showReceiptsSheet) {
             ReceiptsSheet(vm: vm)
@@ -157,11 +158,12 @@ struct ContentView: View {
 
             Spacer()
 
-            Button("Clear") {
+            Button("Clear Queue") {
                 vm.clearQueue()
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .help("Clear pending actions while preserving Keep decisions")
 
             Button {
                 vm.showApplySheet = true
@@ -182,8 +184,13 @@ struct ContentView: View {
     private var gridKeyHintBar: some View {
         HStack(spacing: 12) {
             hintItem("F", "Keep")
-            hintItem("D", ShortcutRouter.primaryKeyLabel(for: vm.criteria.category))
-            hintItem("X", "Delete")
+            if let primaryLabel = ShortcutRouter.primaryKeyLabel(for: vm.criteria.category) {
+                hintItem("D", primaryLabel)
+            } else if vm.criteria.category == .hugeVideos {
+                hintItem("H", "HEVC")
+            }
+            hintItem("R", "Move+Del")
+            hintItem("X", vm.criteria.category == .bursts ? "Del Burst" : "Delete")
             hintItem("S", "Stage")
             hintItem("Z", "Undo")
             hintItem("Space", "Loupe")
@@ -196,7 +203,7 @@ struct ContentView: View {
                     KeyCap(text: "?", subtle: true)
                     Text("All Shortcuts")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Darkroom.textTertiary)
+                        .foregroundStyle(Darkroom.textSecondary)
                 }
             }
             .buttonStyle(.plain)
@@ -243,6 +250,16 @@ struct ContentView: View {
                 return event
             }
 
+            // Suppress auto-repeat on mutating/destructive shortcuts so holding a key never cascades across items
+            if event.isARepeat {
+                switch action {
+                case .setDecision, .toggleBurstKeeper, .undo, .openApplySheet, .toggleViewMode:
+                    return nil
+                default:
+                    break
+                }
+            }
+
             dispatch(action)
             return nil
         }
@@ -254,6 +271,9 @@ struct ContentView: View {
             if searchFocused || (NSApp.keyWindow?.firstResponder is NSTextView) {
                 searchFocused = false
                 NSApp.keyWindow?.makeFirstResponder(nil)
+            } else if vm.isApplying {
+                // Never dismiss an active execution sheet mid-flight
+                return
             } else if vm.showShortcutsHelp {
                 vm.showShortcutsHelp = false
             } else if vm.showReceiptsSheet {
@@ -275,10 +295,10 @@ struct ContentView: View {
             vm.jumpToNextUndecided()
         case .setDecision(let dec):
             applyHotkey(dec)
-        case .keepPickedDeleteRestBurst:
-            if let item = vm.selectedItem, item.category == .bursts {
-                vm.keepPickedAndQueueRestForBurst(itemId: item.id)
-                if vm.autoAdvance { vm.selectRelative(offset: 1) }
+        case .toggleBurstKeeper:
+            if let item = vm.selectedItem, item.category == .bursts,
+               let fid = vm.selectedBurstFrameId ?? item.burstFrames.first?.id {
+                vm.toggleBurstKeeper(burstId: item.id, frameId: fid)
             }
         case .undo:
             vm.undo()
@@ -319,14 +339,6 @@ struct ContentView: View {
 
     private func applyHotkey(_ dec: CullDecision) {
         guard let item = vm.selectedItem else { return }
-        if vm.viewMode == .loupe && item.category == .bursts,
-           let fid = vm.selectedBurstFrameId ?? item.burstFrames.first?.id {
-            vm.setBurstFrameDecision(dec, burstId: item.id, frameId: fid)
-            if vm.autoAdvance && dec != .undecided {
-                handleArrow(1)
-            }
-        } else {
-            vm.setDecision(dec, for: item.id, advanceIfAppropriate: dec != .undecided)
-        }
+        vm.setDecision(dec, for: item.id, advanceIfAppropriate: dec != .undecided)
     }
 }

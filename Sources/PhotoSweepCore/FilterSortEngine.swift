@@ -102,6 +102,7 @@ public struct FilterCriteria: Equatable, Sendable {
     public var nasFilter: NASFilter = .all
     public var extensionFilter: String? = nil
     public var yearFilter: Int? = nil
+    public var albumFilter: String? = nil
     public var searchQuery: String = ""
     public var hideEdited: Bool = false
     public var hideFavorites: Bool = false
@@ -176,7 +177,6 @@ public enum FilterSortEngine {
     public static func filterAndSort(
         items: [MediaItem],
         decisions: [String: CullDecision],
-        frameDecisions: [String: [String: CullDecision]] = [:],
         criteria: FilterCriteria,
         preset: DownscalePreset
     ) -> [MediaItem] {
@@ -254,13 +254,16 @@ public enum FilterSortEngine {
             if let yearFilter = criteria.yearFilter {
                 if item.year != yearFilter { return false }
             }
+            if let albumFilter = criteria.albumFilter, !albumFilter.isEmpty {
+                if !item.albums.contains(where: { $0.title == albumFilter }) { return false }
+            }
 
             // Guardrail toggles
             if criteria.hideEdited && item.hasUserAdjustments { return false }
             if criteria.hideFavorites && item.isFavorite { return false }
 
-            // Cull filter
-            let dec = effectiveDecision(for: item, decisions: decisions, frameDecisions: frameDecisions)
+            // Cull filter (one unified bulk decision per item across all 5 categories)
+            let dec = effectiveDecision(for: item, decisions: decisions)
             switch criteria.cullFilter {
             case .all: break
             case .undecided: if dec != .undecided { return false }
@@ -318,21 +321,17 @@ public enum FilterSortEngine {
 
     public static func effectiveDecision(
         for item: MediaItem,
-        decisions: [String: CullDecision],
-        frameDecisions: [String: [String: CullDecision]]
+        decisions: [String: CullDecision]
     ) -> CullDecision {
-        if item.category == .bursts, let fMap = frameDecisions[item.id] {
-            if fMap.values.contains(.delete) { return .delete }
-            if fMap.values.contains(.keep) && decisions[item.id] == nil { return .keep }
-        }
-        return decisions[item.id] ?? .undecided
+        decisions[item.id] ?? .undecided
     }
 
     public static func computeBreakdowns(
         items: [MediaItem]
-    ) -> (byExtension: [BreakdownBucket], byYear: [BreakdownBucket]) {
+    ) -> (byExtension: [BreakdownBucket], byYear: [BreakdownBucket], byAlbum: [BreakdownBucket]) {
         var extMap: [String: (Int, Int64)] = [:]
         var yearMap: [Int: (Int, Int64)] = [:]
+        var albumMap: [String: (Int, Int64)] = [:]
 
         for item in items {
             let e = extMap[item.fileExtension] ?? (0, 0)
@@ -340,6 +339,10 @@ public enum FilterSortEngine {
             if let y = item.year {
                 let cur = yearMap[y] ?? (0, 0)
                 yearMap[y] = (cur.0 + 1, cur.1 + item.totalBytes)
+            }
+            for alb in item.albums {
+                let cur = albumMap[alb.title] ?? (0, 0)
+                albumMap[alb.title] = (cur.0 + 1, cur.1 + item.totalBytes)
             }
         }
 
@@ -353,40 +356,41 @@ public enum FilterSortEngine {
             .sorted { Int($0.key)! > Int($1.key)! }
             .prefix(7)
 
-        return (Array(byExt), Array(byYear))
+        let byAlbum = albumMap
+            .map { BreakdownBucket(key: $0.key, label: $0.key, count: $0.value.0, bytes: $0.value.1) }
+            .sorted { $0.bytes > $1.bytes }
+            .prefix(12)
+
+        return (Array(byExt), Array(byYear), Array(byAlbum))
     }
 
     public static func summarizeQueue(
         items: [MediaItem],
         decisions: [String: CullDecision],
-        frameDecisions: [String: [String: CullDecision]] = [:],
-        preset: DownscalePreset
+        burstKeeperIds: [String: Set<String>] = [:],
+        preset: DownscalePreset,
+        videoPreset: VideoTranscodePreset = VideoTranscodePreset()
     ) -> QueueSummary {
         var summary = QueueSummary()
         for item in items {
-            if item.category == .bursts {
-                let fMap = frameDecisions[item.id] ?? [:]
-                let itemDec = decisions[item.id] ?? .undecided
-                if itemDec == .stageAlbum {
-                    summary.stageAlbumCount += 1
-                    continue
-                }
-                let delFrames = item.burstFrames.filter { frame in
-                    fMap[frame.id] == .delete || (itemDec == .delete && fMap[frame.id] != .keep)
-                }
-                if !delFrames.isEmpty {
-                    summary.burstFrameDeleteCount += delFrames.count
-                    summary.estimatedBytesReclaimed += delFrames.reduce(Int64(0)) { $0 + $1.bytes }
-                    let edited = delFrames.filter(\.hasUserAdjustments).count
-                    summary.skippedEditedCount += edited
-                    let nasBacked = delFrames.filter { $0.nasBackupPath != nil }.count
-                    summary.nasBackedUpQueuedCount += nasBacked
-                    summary.notBackedUpQueuedCount += (delFrames.count - nasBacked)
+            guard let dec = decisions[item.id], dec.isQueuedForExecution else { continue }
+            let keepers = item.category == .bursts ? item.effectiveKeeperIds(overrides: burstKeeperIds[item.id]) : []
+
+            if item.category == .bursts && dec == .keepBestDeleteRest {
+                let toDelete = item.burstFrames.filter { !keepers.contains($0.id) }
+                guard !toDelete.isEmpty else { continue }
+                summary.burstKeepBestCount += 1
+                summary.burstKeepBestFrameCount += toDelete.count
+                summary.estimatedBytesReclaimed += toDelete.reduce(Int64(0)) { $0 + $1.bytes }
+                summary.skippedEditedCount += toDelete.filter(\.hasUserAdjustments).count
+                if item.nasBackupVerified {
+                    summary.nasBackedUpQueuedCount += 1
+                } else {
+                    summary.notBackedUpQueuedCount += 1
                 }
                 continue
             }
 
-            guard let dec = decisions[item.id], dec.isQueuedForExecution else { continue }
             if item.hasUserAdjustments && dec.isDestructiveOrReplacing {
                 summary.skippedEditedCount += 1
             }
@@ -395,11 +399,13 @@ public enum FilterSortEngine {
             } else {
                 summary.notBackedUpQueuedCount += 1
             }
-            summary.estimatedBytesReclaimed += item.reclaimableBytes(for: dec, preset: preset)
+            summary.estimatedBytesReclaimed += item.reclaimableBytes(for: dec, preset: preset, videoPreset: videoPreset, keeperIds: burstKeeperIds[item.id])
 
             switch dec {
             case .stripRaw: summary.stripRawCount += 1
             case .downscale: summary.downscaleCount += 1
+            case .transcodeVideo: summary.transcodeVideoCount += 1
+            case .keepBestDeleteRest: break
             case .delete: summary.deleteCount += 1
             case .archiveAndDelete: summary.archiveAndDeleteCount += 1
             case .archiveOnly: summary.archiveOnlyCount += 1
@@ -413,49 +419,109 @@ public enum FilterSortEngine {
     public static func buildExecutionPlan(
         items: [MediaItem],
         decisions: [String: CullDecision],
-        frameDecisions: [String: [String: CullDecision]] = [:],
+        burstKeeperIds: [String: Set<String>] = [:],
         options: ActionExecutionOptions
     ) -> ExecutionPlan {
         var actions: [PlannedAction] = []
         var skipped: [ActionItemOutcome] = []
+        // Track physical PhotoKit asset IDs protected by explicit Keep / Burst Keeper decisions
+        // BEFORE planning any deletion so cross-category overlaps can never delete kept assets.
+        var protectedKeepAssetIds: Set<String> = []
+        for item in items {
+            guard let dec = decisions[item.id] else { continue }
+            if dec == .keep {
+                protectedKeepAssetIds.insert(item.primaryAssetId)
+                if let comp = item.companionAssetId { protectedKeepAssetIds.insert(comp) }
+                if item.category == .bursts {
+                    for f in item.burstFrames {
+                        protectedKeepAssetIds.insert(f.id)
+                        if let comp = f.companionAssetId { protectedKeepAssetIds.insert(comp) }
+                    }
+                }
+            } else if item.category == .bursts && dec == .keepBestDeleteRest {
+                let keepers = item.effectiveKeeperIds(overrides: burstKeeperIds[item.id])
+                for f in item.burstFrames where keepers.contains(f.id) {
+                    protectedKeepAssetIds.insert(f.id)
+                    if let comp = f.companionAssetId { protectedKeepAssetIds.insert(comp) }
+                }
+            }
+        }
+
+        // Track physical PhotoKit asset IDs touched by destructive/replacing actions to prevent overlapping conflicts
+        var claimedDestructiveAssetIds: Set<String> = []
+        var protectedSurvivorAssetIds: Set<String> = []
 
         let sortedItems = items.sorted { $0.totalBytes > $1.totalBytes }
         for item in sortedItems {
-            if item.category == .bursts {
-                let itemDec = decisions[item.id] ?? .undecided
-                let fMap = frameDecisions[item.id] ?? [:]
+            guard let dec = decisions[item.id], dec.isQueuedForExecution else { continue }
 
-                if itemDec == .stageAlbum {
-                    actions.append(PlannedAction(
-                        id: item.id,
-                        item: item,
-                        decision: .stageAlbum,
-                        targetBurstFrameIds: item.burstFrames.map(\.id),
-                        estimatedBytesReclaimed: 0
+            // Unified Burst bulk decisions
+            if item.category == .bursts {
+                if dec == .stripRaw || dec == .downscale || dec == .transcodeVideo {
+                    skipped.append(ActionItemOutcome(
+                        id: item.id, filename: item.filename,
+                        action: dec, status: .skipped,
+                        detail: "\(dec.label) does not apply to Bursts."
                     ))
                     continue
                 }
-
-                let targetFrames = item.burstFrames.filter { frame in
-                    fMap[frame.id] == .delete || (itemDec == .delete && fMap[frame.id] != .keep)
+                if dec.isDestructiveOrReplacing && item.isSharedOrSynced && !options.allowSharedAssets {
+                    skipped.append(ActionItemOutcome(
+                        id: item.id, filename: item.filename,
+                        action: dec, status: .skipped,
+                        detail: "Skipped Shared/Synced Library asset to avoid affecting other users."
+                    ))
+                    continue
                 }
-                guard !targetFrames.isEmpty else { continue }
+                let candidateFrames: [BurstFrame]
+                if dec == .keepBestDeleteRest {
+                    let keepers = item.effectiveKeeperIds(overrides: burstKeeperIds[item.id])
+                    candidateFrames = item.burstFrames.filter { !keepers.contains($0.id) }
+                    guard !candidateFrames.isEmpty else {
+                        skipped.append(ActionItemOutcome(
+                            id: item.id, filename: item.filename,
+                            action: dec, status: .skipped,
+                            detail: "All frames are marked as keepers."
+                        ))
+                        continue
+                    }
+                } else {
+                    candidateFrames = item.burstFrames
+                }
 
                 var allowedFrames: [BurstFrame] = []
-                for frame in targetFrames {
-                    if !frame.canDelete {
+                for frame in candidateFrames {
+                    if dec.isDestructiveOrReplacing && !frame.canDelete {
                         skipped.append(ActionItemOutcome(
                             id: frame.id, filename: frame.filename,
-                            action: .delete, status: .skipped,
+                            action: dec, status: .skipped,
                             detail: "Asset cannot be deleted (read-only/shared)."
                         ))
                         continue
                     }
-                    if frame.hasUserAdjustments && !options.allowEdited {
+                    if dec.isDestructiveOrReplacing && frame.hasUserAdjustments && !options.allowEdited {
                         skipped.append(ActionItemOutcome(
                             id: frame.id, filename: frame.filename,
-                            action: .delete, status: .skipped,
+                            action: dec, status: .skipped,
                             detail: "Skipped edited burst frame (enable 'Include edited items' to override)."
+                        ))
+                        continue
+                    }
+                    var framePhysicalIds = [frame.id]
+                    if let comp = frame.companionAssetId { framePhysicalIds.append(comp) }
+                    if dec.isDestructiveOrReplacing && framePhysicalIds.contains(where: { protectedKeepAssetIds.contains($0) }) {
+                        skipped.append(ActionItemOutcome(
+                            id: frame.id, filename: frame.filename,
+                            action: dec, status: .skipped,
+                            detail: "Protected by a Keep decision in another category."
+                        ))
+                        continue
+                    }
+                    if dec.isDestructiveOrReplacing && framePhysicalIds.contains(where: { claimedDestructiveAssetIds.contains($0) || protectedSurvivorAssetIds.contains($0) }) {
+                        skipped.append(ActionItemOutcome(
+                            id: frame.id, filename: frame.filename,
+                            action: dec, status: .skipped,
+                            detail: "Skipped conflicting action on the same PhotoKit asset."
                         ))
                         continue
                     }
@@ -463,31 +529,45 @@ public enum FilterSortEngine {
                 }
                 guard !allowedFrames.isEmpty else { continue }
 
-                if options.canary {
+                if options.canary && dec.isDestructiveOrReplacing {
                     let single = allowedFrames[0]
                     actions.append(PlannedAction(
                         id: item.id,
                         item: item,
-                        decision: .delete,
+                        decision: dec,
                         targetBurstFrameIds: [single.id],
                         estimatedBytesReclaimed: single.bytes
                     ))
                     break
                 } else {
+                    if dec.isDestructiveOrReplacing {
+                        for f in allowedFrames {
+                            claimedDestructiveAssetIds.insert(f.id)
+                            if let comp = f.companionAssetId { claimedDestructiveAssetIds.insert(comp) }
+                        }
+                    }
+                    let est = dec.isDestructiveOrReplacing ? allowedFrames.reduce(Int64(0)) { $0 + $1.bytes } : 0
                     actions.append(PlannedAction(
                         id: item.id,
                         item: item,
-                        decision: .delete,
+                        decision: dec,
                         targetBurstFrameIds: allowedFrames.map(\.id),
-                        estimatedBytesReclaimed: allowedFrames.reduce(Int64(0)) { $0 + $1.bytes }
+                        estimatedBytesReclaimed: est
                     ))
+                    if options.canary { break }
                 }
                 continue
             }
 
-            guard let dec = decisions[item.id], dec.isQueuedForExecution else { continue }
-
-            // Category compatibility validation
+            // Category compatibility validation for non-burst items
+            if dec == .keepBestDeleteRest {
+                skipped.append(ActionItemOutcome(
+                    id: item.id, filename: item.filename,
+                    action: dec, status: .skipped,
+                    detail: "Keep Best applies only to Bursts."
+                ))
+                continue
+            }
             if dec == .stripRaw && item.category != .rawPlusJpeg {
                 skipped.append(ActionItemOutcome(
                     id: item.id, filename: item.filename,
@@ -500,7 +580,49 @@ public enum FilterSortEngine {
                 skipped.append(ActionItemOutcome(
                     id: item.id, filename: item.filename,
                     action: dec, status: .skipped,
-                    detail: "Downscale applies only to Large Photos or Standalone RAWs."
+                    detail: "Downscale applies only to Large Photos or RAW Only."
+                ))
+                continue
+            }
+            if dec == .transcodeVideo {
+                if item.category != .hugeVideos {
+                    skipped.append(ActionItemOutcome(
+                        id: item.id, filename: item.filename,
+                        action: dec, status: .skipped,
+                        detail: "HEVC transcode applies only to Huge Videos."
+                    ))
+                    continue
+                }
+                if item.isProtectedVideoSubtypeForTranscode {
+                    skipped.append(ActionItemOutcome(
+                        id: item.id, filename: item.filename,
+                        action: dec, status: .skipped,
+                        detail: "Protected video subtype (HDR/Cinematic/Slo-Mo/Spatial/Timelapse/Screen Rec); use Move & Delete or Keep."
+                    ))
+                    continue
+                }
+                if item.hasUserAdjustments {
+                    skipped.append(ActionItemOutcome(
+                        id: item.id, filename: item.filename,
+                        action: dec, status: .skipped,
+                        detail: "Edited videos are protected from HEVC transcoding to preserve edits; use Move & Delete or Keep."
+                    ))
+                    continue
+                }
+                if options.videoTranscodePreset.requireArchiveBeforeReplace && options.archiveDirectory == nil && !options.dryRun {
+                    skipped.append(ActionItemOutcome(
+                        id: item.id, filename: item.filename,
+                        action: dec, status: .skipped,
+                        detail: "Select an archive folder first (or disable 'Archive before HEVC replace')."
+                    ))
+                    continue
+                }
+            }
+            if dec.isDestructiveOrReplacing && item.isSharedOrSynced && !options.allowSharedAssets {
+                skipped.append(ActionItemOutcome(
+                    id: item.id, filename: item.filename,
+                    action: dec, status: .skipped,
+                    detail: "Skipped Shared/Synced Library asset to avoid affecting other users."
                 ))
                 continue
             }
@@ -529,11 +651,46 @@ public enum FilterSortEngine {
                 continue
             }
 
+            if dec.isDestructiveOrReplacing {
+                var targetIds = [item.primaryAssetId]
+                if (dec == .delete || dec == .archiveAndDelete), let comp = item.companionAssetId {
+                    targetIds.append(comp)
+                }
+                if targetIds.contains(where: { protectedKeepAssetIds.contains($0) }) {
+                    skipped.append(ActionItemOutcome(
+                        id: item.id, filename: item.filename,
+                        action: dec, status: .skipped,
+                        detail: "Protected by a Keep decision in another category."
+                    ))
+                    continue
+                }
+                if targetIds.contains(where: { claimedDestructiveAssetIds.contains($0) || protectedSurvivorAssetIds.contains($0) }) {
+                    skipped.append(ActionItemOutcome(
+                        id: item.id, filename: item.filename,
+                        action: dec, status: .skipped,
+                        detail: "Skipped conflicting action on the same PhotoKit asset."
+                    ))
+                    continue
+                }
+                if dec == .stripRaw && item.rawPairKind == .separate, let survivorId = item.companionAssetId {
+                    if claimedDestructiveAssetIds.contains(survivorId) {
+                        skipped.append(ActionItemOutcome(
+                            id: item.id, filename: item.filename,
+                            action: dec, status: .skipped,
+                            detail: "Surviving JPEG is already queued for deletion in another action."
+                        ))
+                        continue
+                    }
+                    protectedSurvivorAssetIds.insert(survivorId)
+                }
+                claimedDestructiveAssetIds.formUnion(targetIds)
+            }
+
             actions.append(PlannedAction(
                 id: item.id,
                 item: item,
                 decision: dec,
-                estimatedBytesReclaimed: item.reclaimableBytes(for: dec, preset: options.downscalePreset)
+                estimatedBytesReclaimed: item.reclaimableBytes(for: dec, preset: options.downscalePreset, videoPreset: options.videoTranscodePreset)
             ))
 
             if options.canary && actions.count >= 1 {

@@ -14,9 +14,9 @@ public enum ViewMode: String, CaseIterable, Identifiable {
 
 struct UndoEntry {
     let itemId: String
-    let frameId: String?
     let previousDecision: CullDecision?
-    let previousFrameMap: [String: CullDecision]?
+    let previousKeepers: Set<String>?
+    let previousSelectedBurstFrameId: String?
     let bulkRestore: [(String, CullDecision?)]?
 }
 
@@ -24,19 +24,57 @@ struct UndoEntry {
 public final class AppViewModel: ObservableObject {
     @Published public var demoMode: Bool
     @Published public var authStatus: PHAuthorizationStatus = .notDetermined
-    @Published public var snapshot: AuditSnapshot?
-    @Published public var criteria = FilterCriteria()
-    @Published public var thresholds = ThresholdConfig()
-    @Published public var downscalePreset = DownscalePreset()
+    @Published public var snapshot: AuditSnapshot? {
+        didSet { invalidateDerivedCaches() }
+    }
+    @Published public var criteria = FilterCriteria() {
+        didSet {
+            if criteria != oldValue {
+                invalidateFilterCache()
+            }
+        }
+    }
+    @Published public var thresholds = ThresholdConfig() {
+        didSet {
+            if thresholds.nasPhotosPath != oldValue.nasPhotosPath {
+                refreshNASAvailability()
+            }
+        }
+    }
+    @Published public var downscalePreset = DownscalePreset() {
+        didSet {
+            if downscalePreset != oldValue {
+                lastReceipt = nil
+                invalidateQueueCache()
+                invalidateFilterCache()
+                scheduleSessionSave()
+            }
+        }
+    }
 
-    @Published public var decisions: [String: CullDecision] = [:]
-    @Published public var burstFrameDecisions: [String: [String: CullDecision]] = [:]
-    @Published public var selectedItemId: String?
+    @Published public var decisions: [String: CullDecision] = [:] {
+        didSet {
+            invalidateDerivedCaches()
+            scheduleSessionSave()
+        }
+    }
+    @Published public var burstKeeperIds: [String: Set<String>] = [:] {
+        didSet {
+            invalidateQueueCache()
+            scheduleSessionSave()
+        }
+    }
+    @Published public var selectedItemId: String? {
+        didSet { scheduleSessionSave() }
+    }
     @Published public var selectedBurstFrameId: String?
     @Published public var viewMode: ViewMode = .grid
     @Published public var autoAdvance: Bool = true
     @Published public var showInspector: Bool = true
     @Published public var zoom100: Bool = false
+    @Published public var isPlayingVideo: Bool = false
+    @Published public var streamDeckConnected: Bool = false
+    @Published public var nasAvailable: Bool = false
 
     @Published public var isScanning: Bool = false
     @Published public var scanPhase: String = ""
@@ -45,29 +83,66 @@ public final class AppViewModel: ObservableObject {
     @Published public var scanError: String?
 
     @Published public var isApplying: Bool = false
+    @Published public var pauseRequested: Bool = false
     @Published public var applyFraction: Double = 0
     @Published public var applyDetail: String = ""
     @Published public var lastReceipt: ActionReceipt?
     @Published public var receipts: [ActionReceipt] = []
+    @Published public var pendingJournal: ExecutionJournal?
 
     @Published public var showApplySheet: Bool = false
     @Published public var showReceiptsSheet: Bool = false
     @Published public var showShortcutsHelp: Bool = false
     @Published public var focusSearchTick: Int = 0
     @Published public var videoPlayToggleTick: Int = 0
-    @Published public var executionOptions = ActionExecutionOptions()
+    @Published public var executionOptions = ActionExecutionOptions() {
+        didSet {
+            if executionOptions.allowEdited != oldValue.allowEdited ||
+                executionOptions.allowLivePhotos != oldValue.allowLivePhotos ||
+                executionOptions.allowSharedAssets != oldValue.allowSharedAssets ||
+                executionOptions.syncMetadataOnSeparatePair != oldValue.syncMetadataOnSeparatePair ||
+                executionOptions.stageAlbumName != oldValue.stageAlbumName ||
+                executionOptions.maxBatchSize != oldValue.maxBatchSize ||
+                executionOptions.minLocalFreeDiskGB != oldValue.minLocalFreeDiskGB ||
+                executionOptions.backupDirectory != oldValue.backupDirectory ||
+                executionOptions.archiveDirectory != oldValue.archiveDirectory ||
+                executionOptions.downscalePreset != oldValue.downscalePreset ||
+                executionOptions.videoTranscodePreset != oldValue.videoTranscodePreset {
+                lastReceipt = nil
+                invalidateQueueCache()
+                scheduleSessionSave()
+            }
+        }
+    }
     @Published public var toastMessage: String?
 
     public let receiptStore: ReceiptStore
+    public let sessionStore: SessionStore
+    private var executionControl: ExecutionControl?
     private var undoStack: [UndoEntry] = []
+    private var scanGeneration: Int = 0
+    private var isRestoringSession = false
+    private var saveSessionTask: Task<Void, Never>?
+
+    // Revision-cached derived collections so 68k+ libraries & Stream Deck dials stay fast
+    private var filterRevision: Int = 1
+    private var cachedFilterRevision: Int = -1
+    private var cachedFilteredItems: [MediaItem] = []
+    private var cachedBreakdowns: (byExtension: [BreakdownBucket], byYear: [BreakdownBucket], byAlbum: [BreakdownBucket]) = ([], [], [])
+    private var queueRevision: Int = 1
+    private var cachedQueueRevision: Int = -1
+    private var cachedQueueSummary = QueueSummary()
 
     public init(demoMode: Bool = false, storeDirectory: URL? = nil) {
         self.demoMode = demoMode
         self.receiptStore = ReceiptStore(baseDirectory: storeDirectory)
+        self.sessionStore = SessionStore(baseDirectory: storeDirectory)
         self.receipts = receiptStore.loadReceipts()
+        self.pendingJournal = sessionStore.loadActiveJournal()
 
         if demoMode {
             self.authStatus = .authorized
+            self.nasAvailable = true
             let mock = MockLibraryGenerator.makeSnapshot(thresholds: thresholds)
             self.snapshot = mock
             self.selectedItemId = mock.items.first(where: { $0.category == .rawPlusJpeg })?.id
@@ -83,6 +158,78 @@ public final class AppViewModel: ObservableObject {
                 self.criteria.minLargePhotoMB = cached.thresholds.minLargePhotoMB
                 self.selectedItemId = cached.items.first(where: { $0.category == .rawPlusJpeg })?.id
             }
+            if let saved = sessionStore.loadSession() {
+                restoreSession(saved)
+            }
+            refreshNASAvailability()
+        }
+    }
+
+    private func invalidateFilterCache() {
+        filterRevision &+= 1
+    }
+
+    private func invalidateQueueCache() {
+        queueRevision &+= 1
+    }
+
+    private func invalidateDerivedCaches() {
+        filterRevision &+= 1
+        queueRevision &+= 1
+    }
+
+    private func restoreSession(_ s: CullSessionState) {
+        isRestoringSession = true
+        decisions = s.decisions
+        burstKeeperIds = s.burstKeeperIds.mapValues { Set($0) }
+        criteria.category = s.selectedCategory
+        criteria.sortOption = s.sortOption
+        downscalePreset = s.downscalePreset
+        executionOptions = s.executionOptions
+        executionOptions.videoTranscodePreset = s.videoTranscodePreset
+        if let sid = s.selectedItemId, allItems.contains(where: { $0.id == sid }) {
+            selectedItemId = sid
+        }
+        selectedBurstFrameId = s.selectedBurstFrameId
+        isRestoringSession = false
+        invalidateDerivedCaches()
+    }
+
+    private func scheduleSessionSave() {
+        guard !demoMode, !isRestoringSession else { return }
+        saveSessionTask?.cancel()
+        let state = CullSessionState(
+            decisions: decisions,
+            burstKeeperIds: burstKeeperIds.mapValues { Array($0).sorted() },
+            selectedCategory: criteria.category,
+            selectedItemId: selectedItemId,
+            selectedBurstFrameId: selectedBurstFrameId,
+            sortOption: criteria.sortOption,
+            downscalePreset: downscalePreset,
+            videoTranscodePreset: executionOptions.videoTranscodePreset,
+            executionOptions: executionOptions,
+            updatedAt: Date()
+        )
+        let store = sessionStore
+        saveSessionTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            try? store.saveSession(state)
+        }
+    }
+
+    public func refreshNASAvailability() {
+        if demoMode {
+            nasAvailable = true
+            return
+        }
+        let path = thresholds.nasPhotosPath
+        Task.detached(priority: .utility) { [weak self] in
+            let available = NASBackupIndex(rootPath: path).isAvailable
+            await MainActor.run {
+                guard let self, self.thresholds.nasPhotosPath == path else { return }
+                self.nasAvailable = available
+            }
         }
     }
 
@@ -94,40 +241,91 @@ public final class AppViewModel: ObservableObject {
         snapshot?.items ?? []
     }
 
-    public var filteredItems: [MediaItem] {
-        FilterSortEngine.filterAndSort(
+    private func ensureFilterCache() {
+        if cachedFilterRevision == filterRevision { return }
+        cachedFilteredItems = FilterSortEngine.filterAndSort(
             items: allItems,
             decisions: decisions,
-            frameDecisions: burstFrameDecisions,
             criteria: criteria,
             preset: downscalePreset
         )
+        let base = FilterSortEngine.categoryItems(items: allItems, criteria: criteria)
+        cachedBreakdowns = FilterSortEngine.computeBreakdowns(items: base)
+        cachedFilterRevision = filterRevision
+    }
+
+    public var filteredItems: [MediaItem] {
+        ensureFilterCache()
+        return cachedFilteredItems
     }
 
     public var selectedItem: MediaItem? {
-        guard let id = selectedItemId else { return filteredItems.first }
-        return allItems.first(where: { $0.id == id }) ?? filteredItems.first
+        let list = filteredItems
+        guard let id = selectedItemId else { return list.first }
+        return list.first(where: { $0.id == id }) ?? list.first
     }
 
-    public var breakdowns: (byExtension: [BreakdownBucket], byYear: [BreakdownBucket]) {
-        let base = FilterSortEngine.categoryItems(items: allItems, criteria: criteria)
-        return FilterSortEngine.computeBreakdowns(items: base)
+    public var breakdowns: (byExtension: [BreakdownBucket], byYear: [BreakdownBucket], byAlbum: [BreakdownBucket]) {
+        ensureFilterCache()
+        return cachedBreakdowns
     }
 
     public var queueSummary: QueueSummary {
-        FilterSortEngine.summarizeQueue(
-            items: allItems,
-            decisions: decisions,
-            frameDecisions: burstFrameDecisions,
-            preset: downscalePreset
-        )
+        if cachedQueueRevision != queueRevision {
+            cachedQueueSummary = FilterSortEngine.summarizeQueue(
+                items: allItems,
+                decisions: decisions,
+                burstKeeperIds: burstKeeperIds,
+                preset: downscalePreset,
+                videoPreset: executionOptions.videoTranscodePreset
+            )
+            cachedQueueRevision = queueRevision
+        }
+        return cachedQueueSummary
     }
 
     public var canUndo: Bool { !undoStack.isEmpty }
+    public var undoCount: Int { undoStack.count }
+    public var isModalOpen: Bool { showApplySheet || showReceiptsSheet || showShortcutsHelp }
 
-    public var nasAvailable: Bool {
-        if demoMode { return true }
-        return NASBackupIndex(rootPath: thresholds.nasPhotosPath).isAvailable
+    public var quickQueueAction: CullDecision {
+        switch criteria.category {
+        case .hugeVideos:
+            return .stageAlbum
+        default:
+            return criteria.category.primaryCullAction
+        }
+    }
+
+    public var quickQueueActionLabel: String {
+        switch criteria.category {
+        case .rawPlusJpeg: return "Strip RAW"
+        case .hugeVideos: return "Stage for Review"
+        case .largePhotos: return "Downscale"
+        case .bursts: return "Keep Best · Del Rest"
+        case .standaloneRaw: return "Convert RAW"
+        }
+    }
+
+    public func eligibleQuickQueueItems() -> [MediaItem] {
+        var seenDuplicateGroups: Set<String> = []
+        var result: [MediaItem] = []
+        for item in filteredItems {
+            guard decisions[item.id] == nil else { continue }
+            guard item.isSafeDefault && !item.isFavorite else { continue }
+            if item.category == .hugeVideos {
+                guard item.nasBackupVerified else { continue }
+                if let dupId = item.duplicateGroupId {
+                    // Always protect at least one copy (first/largest encountered) in each duplicate group
+                    if !seenDuplicateGroups.contains(dupId) {
+                        seenDuplicateGroups.insert(dupId)
+                        continue
+                    }
+                }
+            }
+            result.append(item)
+        }
+        return result
     }
 
     public func count(for category: CleanupCategory) -> Int {
@@ -193,15 +391,25 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func runScan() async {
-        guard !isScanning else { return }
+        guard !isScanning, !isApplying else {
+            if isApplying { showToast("Wait for active apply to finish before scanning.") }
+            return
+        }
+        scanGeneration += 1
+        let activeGen = scanGeneration
         isScanning = true
         scanError = nil
         scanPhase = "Starting scan"
         scanFraction = 0.02
         scanDetail = "Preparing PhotoKit…"
+        refreshNASAvailability()
 
         if demoMode {
             try? await Task.sleep(nanoseconds: 250_000_000)
+            guard activeGen == scanGeneration, !isApplying else {
+                isScanning = false
+                return
+            }
             let snap = MockLibraryGenerator.makeSnapshot(thresholds: thresholds)
             self.snapshot = snap
             self.scanFraction = 1.0
@@ -216,147 +424,238 @@ public final class AppViewModel: ObservableObject {
             let currentThresholds = self.thresholds
             let snap = try await PhotoKitScanner.scanLibrary(thresholds: currentThresholds) { prog in
                 Task { @MainActor in
+                    guard activeGen == self.scanGeneration else { return }
                     self.scanPhase = prog.phase
                     self.scanFraction = prog.fraction
                     self.scanDetail = prog.detail
                 }
             }
+            guard activeGen == scanGeneration, !isApplying else {
+                isScanning = false
+                return
+            }
+            invalidateChangedBurstDecisions(previous: self.snapshot, next: snap)
             self.snapshot = snap
+            self.lastReceipt = nil
             try? receiptStore.saveAuditCache(snap)
             self.selectedItemId = filteredItems.first?.id
             self.selectedBurstFrameId = filteredItems.first?.burstFrames.first?.id
             showToast("Scan complete — \(snap.items.count) items found.")
         } catch {
-            self.scanError = error.localizedDescription
+            if activeGen == scanGeneration {
+                self.scanError = error.localizedDescription
+            }
         }
-        isScanning = false
+        if activeGen == scanGeneration {
+            isScanning = false
+        }
     }
 
-    // MARK: - Culling & Undo
+    private func invalidateChangedBurstDecisions(previous: AuditSnapshot?, next: AuditSnapshot) {
+        guard let previous else { return }
+        var prevFrameSets: [String: Set<String>] = [:]
+        for item in previous.items where item.category == .bursts {
+            prevFrameSets[item.id] = Set(item.burstFrames.map(\.id))
+        }
+        var nextFrameSets: [String: Set<String>] = [:]
+        for item in next.items where item.category == .bursts {
+            nextFrameSets[item.id] = Set(item.burstFrames.map(\.id))
+        }
+        var invalidated = 0
+        for (burstId, oldFrames) in prevFrameSets {
+            if nextFrameSets[burstId] != oldFrames {
+                if decisions.removeValue(forKey: burstId) != nil { invalidated += 1 }
+                burstKeeperIds.removeValue(forKey: burstId)
+            }
+        }
+        if invalidated > 0 {
+            showToast("Cleared \(invalidated) stale burst decision(s) after rescan.")
+        }
+    }
+
+    // MARK: - Culling & Undo (One unified bulk decision per item across all 5 categories)
 
     public func effectiveDecision(for item: MediaItem) -> CullDecision {
-        FilterSortEngine.effectiveDecision(for: item, decisions: decisions, frameDecisions: burstFrameDecisions)
+        FilterSortEngine.effectiveDecision(for: item, decisions: decisions)
+    }
+
+    public func effectiveKeeperIds(for item: MediaItem) -> Set<String> {
+        item.effectiveKeeperIds(overrides: burstKeeperIds[item.id])
     }
 
     public func setDecision(_ decision: CullDecision, for itemId: String, advanceIfAppropriate: Bool = true) {
-        guard let item = allItems.first(where: { $0.id == itemId }) else { return }
+        guard let target = allItems.first(where: { $0.id == itemId }) else { return }
 
-        if item.category == .bursts {
-            if decision == .stageAlbum || decision == .undecided || decision == .keep {
-                let prev = decisions[itemId]
-                let prevFrames = burstFrameDecisions[itemId]
-                undoStack.append(UndoEntry(itemId: itemId, frameId: nil, previousDecision: prev, previousFrameMap: prevFrames, bulkRestore: nil))
-                if decision == .undecided {
-                    decisions.removeValue(forKey: itemId)
-                    burstFrameDecisions.removeValue(forKey: itemId)
-                } else {
-                    decisions[itemId] = decision
+        // Capture successor BEFORE mutating decisions so Undecided mode never jumps to index 0
+        let preList = filteredItems
+        let preIdx = preList.firstIndex(where: { $0.id == itemId })
+        var desiredSuccessorId: String?
+        if let idx = preIdx {
+            if idx + 1 < preList.count {
+                for next in preList[(idx + 1)...] where effectiveDecision(for: next) == .undecided {
+                    desiredSuccessorId = next.id
+                    break
                 }
-            } else if decision == .delete {
-                // Keep suggested frames, delete rest
-                keepPickedAndQueueRestForBurst(itemId: itemId)
+                if desiredSuccessorId == nil {
+                    desiredSuccessorId = preList[idx + 1].id
+                }
+            } else if idx > 0 {
+                desiredSuccessorId = preList[idx - 1].id
             }
-            if advanceIfAppropriate && autoAdvance { advanceToNextUndecided(after: itemId) }
-            return
         }
 
         let prev = decisions[itemId]
-        undoStack.append(UndoEntry(itemId: itemId, frameId: nil, previousDecision: prev, previousFrameMap: nil, bulkRestore: nil))
+        undoStack.append(UndoEntry(
+            itemId: itemId,
+            previousDecision: prev,
+            previousKeepers: burstKeeperIds[itemId],
+            previousSelectedBurstFrameId: selectedBurstFrameId,
+            bulkRestore: nil
+        ))
         if decision == .undecided {
             decisions.removeValue(forKey: itemId)
         } else {
             decisions[itemId] = decision
         }
-        if advanceIfAppropriate && autoAdvance && decision != .undecided {
-            advanceToNextUndecided(after: itemId)
-        }
-    }
+        lastReceipt = nil
 
-    public func setBurstFrameDecision(_ decision: CullDecision, burstId: String, frameId: String) {
-        var map = burstFrameDecisions[burstId] ?? [:]
-        let prev = map[frameId]
-        undoStack.append(UndoEntry(itemId: burstId, frameId: frameId, previousDecision: prev, previousFrameMap: nil, bulkRestore: nil))
-        if decision == .undecided {
-            map.removeValue(forKey: frameId)
-        } else {
-            map[frameId] = decision
-        }
-        burstFrameDecisions[burstId] = map
-    }
-
-    public func keepPickedAndQueueRestForBurst(itemId: String) {
-        guard let item = allItems.first(where: { $0.id == itemId }), item.category == .bursts else { return }
-        let prevDecision = decisions[itemId]
-        let prevFrameMap = burstFrameDecisions[itemId]
-        var map: [String: CullDecision] = [:]
-        var hasKeeper = false
-        for f in item.burstFrames {
-            if f.isSuggestedKeep || f.isUserPick || f.isAutoPick || f.isFavorite {
-                map[f.id] = .keep
-                hasKeeper = true
+        let postList = filteredItems
+        let shouldAdvance = advanceIfAppropriate && autoAdvance && decision != .undecided
+        if shouldAdvance || !postList.contains(where: { $0.id == selectedItemId }) {
+            if let succ = desiredSuccessorId, let match = postList.first(where: { $0.id == succ }) {
+                selectedItemId = match.id
+                selectedBurstFrameId = match.burstFrames.first?.id
+            } else if let first = postList.first {
+                selectedItemId = first.id
+                selectedBurstFrameId = first.burstFrames.first?.id
+            } else {
+                selectedItemId = nil
+                selectedBurstFrameId = nil
             }
+        } else if target.category == .bursts, let fid = selectedBurstFrameId,
+                  !target.burstFrames.contains(where: { $0.id == fid }) {
+            selectedBurstFrameId = target.burstFrames.first?.id
         }
-        if !hasKeeper, let first = item.burstFrames.first {
-            map[first.id] = .keep
+    }
+
+    public func toggleBurstKeeper(burstId: String, frameId: String) {
+        guard let item = allItems.first(where: { $0.id == burstId }), item.category == .bursts else { return }
+        guard item.burstFrames.contains(where: { $0.id == frameId }) else { return }
+        let prevKeepers = burstKeeperIds[burstId]
+        var current = effectiveKeeperIds(for: item)
+        if current.contains(frameId) {
+            if current.count == 1 {
+                showToast("Keep at least 1 frame (or use X to delete entire burst).")
+                return
+            }
+            current.remove(frameId)
+        } else {
+            current.insert(frameId)
         }
-        for f in item.burstFrames where map[f.id] != .keep {
-            map[f.id] = .delete
-        }
-        undoStack.append(UndoEntry(itemId: itemId, frameId: nil, previousDecision: prevDecision, previousFrameMap: prevFrameMap, bulkRestore: nil))
-        burstFrameDecisions[itemId] = map
-        decisions.removeValue(forKey: itemId)
-        showToast("Queued \(map.values.filter { $0 == .delete }.count) frames to delete.")
+        undoStack.append(UndoEntry(
+            itemId: burstId,
+            previousDecision: decisions[burstId],
+            previousKeepers: prevKeepers,
+            previousSelectedBurstFrameId: selectedBurstFrameId,
+            bulkRestore: nil
+        ))
+        burstKeeperIds[burstId] = current
+        lastReceipt = nil
     }
 
     public func queueSafeVisible(limit: Int? = nil) {
-        let candidates = filteredItems.filter { $0.isSafeDefault }
+        let candidates = eligibleQuickQueueItems()
         let slice = limit.map { Array(candidates.prefix($0)) } ?? candidates
         guard !slice.isEmpty else {
-            showToast("No safe undecided items in current view.")
+            showToast("No eligible undecided items in current view.")
             return
         }
+        let action = quickQueueAction
+        let actionLabel = quickQueueActionLabel
         var backup: [(String, CullDecision?)] = []
         for item in slice {
-            if item.category == .bursts {
-                keepPickedAndQueueRestForBurst(itemId: item.id)
-                continue
-            }
-            backup.append((item.id, decisions[item.id]))
-            decisions[item.id] = item.category.primaryCullAction
+            backup.append((item.id, nil))
+            decisions[item.id] = action
         }
-        if !backup.isEmpty {
-            undoStack.append(UndoEntry(itemId: "", frameId: nil, previousDecision: nil, previousFrameMap: nil, bulkRestore: backup))
-        }
-        showToast("Queued \(slice.count) safe items.")
+        undoStack.append(UndoEntry(
+            itemId: "",
+            previousDecision: nil,
+            previousKeepers: nil,
+            previousSelectedBurstFrameId: nil,
+            bulkRestore: backup
+        ))
+        lastReceipt = nil
+        showToast("Queued \(slice.count) undecided item(s): \(actionLabel).")
     }
 
     public func clearQueue() {
+        guard !isApplying else { return }
+        // Preserve explicit Keep decisions and burst keeper picks; clear only pending actions
+        let keptOnly = decisions.filter { !$0.value.isQueuedForExecution }
+        let removed = decisions.count - keptOnly.count
+        decisions = keptOnly
+        lastReceipt = nil
+        showToast("Cleared \(removed) pending action(s). Keep decisions preserved.")
+    }
+
+    public func resetAllDecisions() {
+        guard !isApplying else { return }
         decisions.removeAll()
-        burstFrameDecisions.removeAll()
+        burstKeeperIds.removeAll()
         undoStack.removeAll()
-        showToast("Cleared cull queue.")
+        lastReceipt = nil
+        if !demoMode {
+            sessionStore.clearSession()
+        }
+        showToast("Reset all review decisions (including Keeps).")
+    }
+
+    public func requestPauseAfterBatch() {
+        guard isApplying else { return }
+        pauseRequested = true
+        executionControl?.requestPauseAfterBatch()
+        showToast("Will pause cleanly after current batch finishes.")
+    }
+
+    public func discardPendingJournal() {
+        sessionStore.clearActiveJournal()
+        pendingJournal = nil
+        showToast("Discarded interrupted journal.")
     }
 
     public func undo() {
+        guard !isApplying else { return }
         guard let last = undoStack.popLast() else { return }
+        lastReceipt = nil
         if let bulk = last.bulkRestore {
             for (id, prev) in bulk {
                 if let prev { decisions[id] = prev } else { decisions.removeValue(forKey: id) }
             }
             return
         }
-        if let fid = last.frameId {
-            var map = burstFrameDecisions[last.itemId] ?? [:]
-            if let prev = last.previousDecision { map[fid] = prev } else { map.removeValue(forKey: fid) }
-            burstFrameDecisions[last.itemId] = map
+        if let prev = last.previousDecision {
+            decisions[last.itemId] = prev
         } else {
-            if let prev = last.previousDecision { decisions[last.itemId] = prev } else { decisions.removeValue(forKey: last.itemId) }
-            if let prevMap = last.previousFrameMap {
-                burstFrameDecisions[last.itemId] = prevMap
-            } else if allItems.first(where: { $0.id == last.itemId })?.category == .bursts {
-                burstFrameDecisions.removeValue(forKey: last.itemId)
+            decisions.removeValue(forKey: last.itemId)
+        }
+        if let prevKeepers = last.previousKeepers {
+            burstKeeperIds[last.itemId] = prevKeepers
+        } else {
+            burstKeeperIds.removeValue(forKey: last.itemId)
+        }
+        // Only jump selection to undone item if it is visible in the current filtered view
+        if let item = filteredItems.first(where: { $0.id == last.itemId }) {
+            selectedItemId = item.id
+            if item.category == .bursts {
+                if let prevFid = last.previousSelectedBurstFrameId,
+                   item.burstFrames.contains(where: { $0.id == prevFid }) {
+                    selectedBurstFrameId = prevFid
+                } else {
+                    selectedBurstFrameId = item.burstFrames.first?.id
+                }
+            } else {
+                selectedBurstFrameId = nil
             }
-            selectedItemId = last.itemId
         }
     }
 
@@ -391,24 +690,15 @@ public final class AppViewModel: ObservableObject {
         showToast("All visible items decided.")
     }
 
-    private func advanceToNextUndecided(after itemId: String) {
-        let list = filteredItems
-        guard let idx = list.firstIndex(where: { $0.id == itemId }) else { return }
-        for next in list[(idx + 1)...] where effectiveDecision(for: next) == .undecided {
-            selectedItemId = next.id
-            selectedBurstFrameId = next.burstFrames.first?.id
-            return
-        }
-        if idx + 1 < list.count {
-            selectedItemId = list[idx + 1].id
-            selectedBurstFrameId = list[idx + 1].burstFrames.first?.id
-        }
-    }
-
     // MARK: - Execution
 
-    public func runExecution(dryRun: Bool, canary: Bool) async {
-        guard !isApplying else { return }
+    public func runExecution(dryRun: Bool, canary: Bool, resumeJournal: ExecutionJournal? = nil) async {
+        guard !isApplying, !isScanning else {
+            if isScanning { showToast("Wait for library scan to finish before applying.") }
+            return
+        }
+        // Invalidate any in-flight scan generation
+        scanGeneration += 1
         var opts = executionOptions
         opts.dryRun = dryRun
         opts.canary = canary
@@ -417,23 +707,36 @@ public final class AppViewModel: ObservableObject {
         let plan = FilterSortEngine.buildExecutionPlan(
             items: allItems,
             decisions: decisions,
-            frameDecisions: burstFrameDecisions,
+            burstKeeperIds: burstKeeperIds,
             options: opts
         )
+        let control = ExecutionControl()
+        self.executionControl = control
+        self.pauseRequested = false
         isApplying = true
         applyFraction = 0.05
         applyDetail = dryRun ? "Simulating plan…" : "Executing \(plan.actions.count) action(s)…"
 
-        let receipt = await PhotoKitExecutor.execute(
+        let runResult = await PhotoKitExecutor.execute(
             plan: plan,
             options: opts,
             demoMode: demoMode,
-            receiptStore: receiptStore
+            receiptStore: receiptStore,
+            sessionStore: demoMode ? nil : sessionStore,
+            resumeJournal: resumeJournal,
+            control: control
         ) { frac, detail in
             Task { @MainActor in
                 self.applyFraction = frac
                 self.applyDetail = detail
             }
+        }
+        let receipt = runResult.receipt
+        self.executionControl = nil
+        self.pauseRequested = false
+        // Preserve pending interrupted journal across Dry Runs and preflight failures!
+        if !dryRun && runResult.didStartLiveExecution {
+            self.pendingJournal = runResult.remainingJournal
         }
 
         self.lastReceipt = receipt
@@ -441,32 +744,45 @@ public final class AppViewModel: ObservableObject {
         if !self.receipts.contains(where: { $0.id == receipt.id }) {
             self.receipts.insert(receipt, at: 0)
         }
+        if let err = runResult.receiptSaveError {
+            showToast("Warning: failed to save receipt (\(err)).")
+        }
 
-        // If live apply succeeded, prune deleted/replaced items (including 1-frame canary burst deletes) from snapshot
+        // If live apply succeeded, clear completed decisions & prune deleted/replaced items from snapshot
+        if !dryRun {
+            // Clear applied non-destructive actions (.stageAlbum / .archiveOnly) so they don't stay stuck in queue
+            for out in receipt.outcomes where out.status == .applied {
+                if out.action == .stageAlbum || out.action == .archiveOnly {
+                    decisions.removeValue(forKey: out.id)
+                }
+            }
+        }
         if !dryRun, var snap = snapshot {
             let appliedIds = Set(receipt.outcomes.filter {
                 $0.status == .applied && $0.action.isDestructiveOrReplacing
             }.map(\.id))
-            var deletedBurstFramesByItem: [String: Set<String>] = [:]
-            for act in plan.actions where act.item.category == .bursts && act.decision == .delete && appliedIds.contains(act.id) {
-                deletedBurstFramesByItem[act.id, default: []].formUnion(act.targetBurstFrameIds)
+            var removedBurstFramesByItem: [String: Set<String>] = [:]
+            var deletedWholeBursts: Set<String> = []
+            for act in plan.actions where act.item.category == .bursts && appliedIds.contains(act.id) {
+                if act.decision == .keepBestDeleteRest || canary {
+                    removedBurstFramesByItem[act.id, default: []].formUnion(act.targetBurstFrameIds)
+                } else if act.decision == .delete || act.decision == .archiveAndDelete {
+                    deletedWholeBursts.insert(act.id)
+                }
             }
 
             if !appliedIds.isEmpty {
                 var remaining: [MediaItem] = []
                 for var item in snap.items {
                     if item.category == .bursts {
-                        if let removedFrames = deletedBurstFramesByItem[item.id] {
+                        if deletedWholeBursts.contains(item.id) {
+                            decisions.removeValue(forKey: item.id)
+                            burstKeeperIds.removeValue(forKey: item.id)
+                        } else if let removedFrames = removedBurstFramesByItem[item.id] {
                             item.burstFrames.removeAll { removedFrames.contains($0.id) }
-                            var fMap = burstFrameDecisions[item.id] ?? [:]
-                            for rf in removedFrames { fMap.removeValue(forKey: rf) }
-                            if fMap.isEmpty {
-                                burstFrameDecisions.removeValue(forKey: item.id)
-                            } else {
-                                burstFrameDecisions[item.id] = fMap
-                            }
                             if !canary {
                                 decisions.removeValue(forKey: item.id)
+                                burstKeeperIds.removeValue(forKey: item.id)
                             }
                             if item.burstFrames.count >= 2 {
                                 remaining.append(item)
@@ -491,6 +807,11 @@ public final class AppViewModel: ObservableObject {
                 if !demoMode {
                     try? receiptStore.saveAuditCache(snap)
                 }
+                if let sel = selectedItemId, !remaining.contains(where: { $0.id == sel }) {
+                    let first = filteredItems.first
+                    selectedItemId = first?.id
+                    selectedBurstFrameId = first?.burstFrames.first?.id
+                }
             }
         }
 
@@ -499,6 +820,154 @@ public final class AppViewModel: ObservableObject {
         showToast(dryRun
             ? "Dry run complete: \(receipt.appliedCount) simulated, \(ByteFmt.string(receipt.totalBytesReclaimed)) reclaimable."
             : "Applied \(receipt.appliedCount) item(s) — reclaimed \(ByteFmt.string(receipt.totalBytesReclaimed)).")
+    }
+
+    // MARK: - Stream Deck + Helpers
+
+    public func cycleCategory(delta: Int) {
+        let all = CleanupCategory.allCases
+        let cur = all.firstIndex(of: criteria.category) ?? 0
+        let next = (cur + delta % all.count + all.count) % all.count
+        selectCategory(all[next])
+    }
+
+    public func cycleSort(delta: Int) {
+        let all = SortOption.allCases
+        let cur = all.firstIndex(of: criteria.sortOption) ?? 0
+        let next = (cur + delta % all.count + all.count) % all.count
+        criteria.sortOption = all[next]
+    }
+
+    public func cycleThresholdOrStatus(delta: Int) {
+        switch criteria.category {
+        case .hugeVideos:
+            let steps = [0, 50, 100, 250, 500, 1000]
+            let cur = steps.firstIndex(of: criteria.minVideoMB) ?? 2
+            let next = max(0, min(steps.count - 1, cur + delta))
+            criteria.minVideoMB = steps[next]
+        case .largePhotos:
+            let steps = [0, 10, 15, 25, 50]
+            let cur = steps.firstIndex(of: criteria.minLargePhotoMB) ?? 1
+            let next = max(0, min(steps.count - 1, cur + delta))
+            criteria.minLargePhotoMB = steps[next]
+        case .bursts:
+            selectRelative(offset: delta)
+        case .rawPlusJpeg, .standaloneRaw:
+            let all = CullFilter.allCases
+            let cur = all.firstIndex(of: criteria.cullFilter) ?? 0
+            let next = (cur + delta % all.count + all.count) % all.count
+            criteria.cullFilter = all[next]
+        }
+    }
+
+    public func currentThresholdLabel() -> String {
+        switch criteria.category {
+        case .hugeVideos:
+            return criteria.minVideoMB == 0 ? "All Sizes" : (criteria.minVideoMB >= 1000 ? "1 GB+" : "\(criteria.minVideoMB) MB+")
+        case .largePhotos:
+            return criteria.minLargePhotoMB == 0 ? "All Sizes" : "\(criteria.minLargePhotoMB) MB+"
+        case .bursts:
+            let list = filteredItems
+            guard !list.isEmpty else { return "0/0" }
+            let idx = (list.firstIndex(where: { $0.id == selectedItem?.id }) ?? 0) + 1
+            return "Group \(idx)/\(list.count)"
+        case .rawPlusJpeg, .standaloneRaw:
+            return criteria.cullFilter.label
+        }
+    }
+
+    public func buildStreamDeckState() -> StreamDeckState {
+        let list = filteredItems
+        let item = selectedItem
+        let itemIdx = item.flatMap { sel in list.firstIndex(where: { $0.id == sel.id }) } ?? -1
+        let dec = item.map { effectiveDecision(for: $0) } ?? .undecided
+        let q = queueSummary
+        let cat = criteria.category
+        let catIdx = CleanupCategory.allCases.firstIndex(of: cat) ?? 0
+
+        let isBurst = item?.category == .bursts
+        let frames = item?.burstFrames ?? []
+        let activeFid = selectedBurstFrameId ?? frames.first?.id
+        let bIdx = activeFid.flatMap { fid in frames.firstIndex(where: { $0.id == fid }) } ?? 0
+        let keepers = item.map { effectiveKeeperIds(for: $0) } ?? []
+        let isKeeper = activeFid.map { keepers.contains($0) } ?? false
+
+        let primaryLabel: String = {
+            switch cat {
+            case .rawPlusJpeg: return "Strip RAW"
+            case .hugeVideos: return "HEVC"
+            case .largePhotos: return "Downscale"
+            case .bursts: return "Keep Best"
+            case .standaloneRaw: return "Convert"
+            }
+        }()
+        let primaryAccent: String = {
+            switch cat {
+            case .rawPlusJpeg: return "stripRaw"
+            case .hugeVideos: return "downscale"
+            case .largePhotos: return "downscale"
+            case .bursts: return "stage"
+            case .standaloneRaw: return "rawOnly"
+            }
+        }()
+        let burstDeleteLbl = isBurst ? "DEL BURST · \(frames.count)" : "DELETE"
+
+        let decLabel: String = {
+            if isBurst && dec == .keepBestDeleteRest {
+                return "Keep \(keepers.count)"
+            }
+            if dec == .downscale && cat == .standaloneRaw {
+                return "Convert"
+            }
+            return dec.shortLabel
+        }()
+
+        let saveLabel = item.map { ByteFmt.compact($0.defaultReclaimableBytes(preset: downscalePreset)) } ?? "—"
+
+        return StreamDeckState(
+            category: cat.rawValue,
+            categoryIndex: catIdx,
+            categoryLabel: cat.title,
+            categoryCount: count(for: cat),
+            categoryBytesLabel: ByteFmt.compact(bytes(for: cat)),
+            viewMode: viewMode.rawValue,
+            itemIndex: itemIdx >= 0 ? itemIdx + 1 : 0,
+            itemCount: list.count,
+            itemId: item?.id,
+            filename: item?.filename,
+            sizeLabel: item.map { ByteFmt.compact($0.totalBytes) } ?? "—",
+            savingsLabel: saveLabel,
+            decision: dec.rawValue,
+            decisionLabel: decLabel,
+            canPrimaryClean: cat != .hugeVideos,
+            canTranscodeVideo: item?.category == .hugeVideos && !(item?.isProtectedVideoSubtypeForTranscode ?? true),
+            primaryCleanLabel: primaryLabel,
+            primaryCleanAccent: primaryAccent,
+            burstDeleteLabel: burstDeleteLbl,
+            isBurst: isBurst,
+            burstFrameId: activeFid,
+            burstFrameIndex: frames.isEmpty ? 0 : bIdx + 1,
+            burstFrameCount: frames.count,
+            burstKeeperCount: keepers.count,
+            burstDeleteCount: max(0, frames.count - keepers.count),
+            isCurrentFrameKeeper: isKeeper,
+            isVideo: item?.category == .hugeVideos,
+            isPlaying: isPlayingVideo,
+            zoom100: zoom100,
+            nasVerified: item?.nasBackupVerified ?? false,
+            sortOption: criteria.sortOption.rawValue,
+            sortLabel: criteria.sortOption.label,
+            thresholdLabel: currentThresholdLabel(),
+            statusFilterLabel: criteria.cullFilter.label,
+            queuedCount: q.totalQueuedActions,
+            queuedBytesLabel: ByteFmt.compact(q.estimatedBytesReclaimed),
+            canUndo: canUndo,
+            undoCount: undoCount,
+            archiveDirConfigured: executionOptions.archiveDirectory != nil,
+            isApplying: isApplying,
+            isScanning: isScanning,
+            modalOpen: isModalOpen
+        )
     }
 
     public func revealInFinder(path: String) {
