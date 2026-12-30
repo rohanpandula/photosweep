@@ -1,0 +1,27 @@
+services:
+  photosweep-indexer:
+    build: .
+    image: photosweep-a4000-indexer:latest
+    container_name: photosweep-a4000-indexer
+    restart: "no"
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    volumes:
+      - /mnt/user/Media/Photos:/photos:ro
+      - /mnt/user/appdata/photosweep-indexer:/cache
+      - /mnt/user/Media/PhotoSweep-Index:/output
+    command:
+      - --photos-dir
+      - /photos
+      - --cache-db
+      - /cache/cache.sqlite
+      - --output-json
+      - /output/unraid_index.json
+      - --gpu-budget-mb
+      - "450"
+      - --checkpoint-every
+      - "500"
+      - --io-workers
+      - "6"

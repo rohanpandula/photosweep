@@ -18,6 +18,7 @@ struct UndoEntry {
     let previousKeepers: Set<String>?
     let previousSelectedBurstFrameId: String?
     let bulkRestore: [(String, CullDecision?)]?
+    let bulkKeeperRestore: [(String, Set<String>?)]?
 }
 
 @MainActor
@@ -75,6 +76,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var isPlayingVideo: Bool = false
     @Published public var streamDeckConnected: Bool = false
     @Published public var nasAvailable: Bool = false
+    @Published public var unraidIndexSummary: String? = nil
 
     @Published public var isScanning: Bool = false
     @Published public var scanPhase: String = ""
@@ -143,6 +145,7 @@ public final class AppViewModel: ObservableObject {
         if demoMode {
             self.authStatus = .authorized
             self.nasAvailable = true
+            self.unraidIndexSummary = "A4000 Index: 155,776 files (RTX A4000)"
             let mock = MockLibraryGenerator.makeSnapshot(thresholds: thresholds)
             self.snapshot = mock
             self.selectedItemId = mock.items.first(where: { $0.category == .rawPlusJpeg })?.id
@@ -221,14 +224,18 @@ public final class AppViewModel: ObservableObject {
     public func refreshNASAvailability() {
         if demoMode {
             nasAvailable = true
+            unraidIndexSummary = "A4000 Index: 155,776 files (RTX A4000)"
             return
         }
         let path = thresholds.nasPhotosPath
+        let idxPath = thresholds.unraidIndexPath
         Task.detached(priority: .utility) { [weak self] in
             let available = NASBackupIndex(rootPath: path).isAvailable
+            let summary = UnraidIndex.loadSummaryLabel(from: idxPath)
             await MainActor.run {
                 guard let self, self.thresholds.nasPhotosPath == path else { return }
                 self.nasAvailable = available
+                self.unraidIndexSummary = summary
             }
         }
     }
@@ -453,19 +460,23 @@ public final class AppViewModel: ObservableObject {
 
     private func invalidateChangedBurstDecisions(previous: AuditSnapshot?, next: AuditSnapshot) {
         guard let previous else { return }
-        var prevFrameSets: [String: Set<String>] = [:]
-        for item in previous.items where item.category == .bursts {
-            prevFrameSets[item.id] = Set(item.burstFrames.map(\.id))
-        }
-        var nextFrameSets: [String: Set<String>] = [:]
-        for item in next.items where item.category == .bursts {
-            nextFrameSets[item.id] = Set(item.burstFrames.map(\.id))
-        }
+        let toInvalidate = BurstEngine.burstIdsToInvalidateAfterRescan(
+            previous: previous,
+            next: next,
+            decisions: decisions,
+            burstKeeperIds: burstKeeperIds
+        )
         var invalidated = 0
-        for (burstId, oldFrames) in prevFrameSets {
-            if nextFrameSets[burstId] != oldFrames {
-                if decisions.removeValue(forKey: burstId) != nil { invalidated += 1 }
-                burstKeeperIds.removeValue(forKey: burstId)
+        for burstId in toInvalidate {
+            if decisions.removeValue(forKey: burstId) != nil { invalidated += 1 }
+            burstKeeperIds.removeValue(forKey: burstId)
+        }
+        if !toInvalidate.isEmpty {
+            undoStack.removeAll { entry in
+                if toInvalidate.contains(entry.itemId) { return true }
+                if let bulk = entry.bulkRestore, bulk.contains(where: { toInvalidate.contains($0.0) }) { return true }
+                if let kBulk = entry.bulkKeeperRestore, kBulk.contains(where: { toInvalidate.contains($0.0) }) { return true }
+                return false
             }
         }
         if invalidated > 0 {
@@ -510,12 +521,16 @@ public final class AppViewModel: ObservableObject {
             previousDecision: prev,
             previousKeepers: burstKeeperIds[itemId],
             previousSelectedBurstFrameId: selectedBurstFrameId,
-            bulkRestore: nil
+            bulkRestore: nil,
+            bulkKeeperRestore: nil
         ))
         if decision == .undecided {
             decisions.removeValue(forKey: itemId)
         } else {
             decisions[itemId] = decision
+            if target.category == .bursts && decision == .keepBestDeleteRest && burstKeeperIds[itemId] == nil {
+                burstKeeperIds[itemId] = effectiveKeeperIds(for: target)
+            }
         }
         lastReceipt = nil
 
@@ -557,7 +572,8 @@ public final class AppViewModel: ObservableObject {
             previousDecision: decisions[burstId],
             previousKeepers: prevKeepers,
             previousSelectedBurstFrameId: selectedBurstFrameId,
-            bulkRestore: nil
+            bulkRestore: nil,
+            bulkKeeperRestore: nil
         ))
         burstKeeperIds[burstId] = current
         lastReceipt = nil
@@ -573,16 +589,22 @@ public final class AppViewModel: ObservableObject {
         let action = quickQueueAction
         let actionLabel = quickQueueActionLabel
         var backup: [(String, CullDecision?)] = []
+        var keeperBackup: [(String, Set<String>?)] = []
         for item in slice {
             backup.append((item.id, nil))
             decisions[item.id] = action
+            if action == .keepBestDeleteRest && item.category == .bursts && burstKeeperIds[item.id] == nil {
+                keeperBackup.append((item.id, nil))
+                burstKeeperIds[item.id] = effectiveKeeperIds(for: item)
+            }
         }
         undoStack.append(UndoEntry(
             itemId: "",
             previousDecision: nil,
             previousKeepers: nil,
             previousSelectedBurstFrameId: nil,
-            bulkRestore: backup
+            bulkRestore: backup,
+            bulkKeeperRestore: keeperBackup.isEmpty ? nil : keeperBackup
         ))
         lastReceipt = nil
         showToast("Queued \(slice.count) undecided item(s): \(actionLabel).")
@@ -630,6 +652,15 @@ public final class AppViewModel: ObservableObject {
         if let bulk = last.bulkRestore {
             for (id, prev) in bulk {
                 if let prev { decisions[id] = prev } else { decisions.removeValue(forKey: id) }
+            }
+            if let keeperBulk = last.bulkKeeperRestore {
+                for (id, prevKeepers) in keeperBulk {
+                    if let prevKeepers {
+                        burstKeeperIds[id] = prevKeepers
+                    } else {
+                        burstKeeperIds.removeValue(forKey: id)
+                    }
+                }
             }
             return
         }

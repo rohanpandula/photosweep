@@ -365,17 +365,62 @@ public enum PairingEngine {
         return flags
     }
 
-    /// Assigns deterministic `duplicateGroupId` to videos sharing exact original byte size,
-    /// identical pixel dimensions, and duration within ±0.25s.
+    /// Assigns deterministic `duplicateGroupId` to videos: first exact SHA-256 matches (>=2 items),
+    /// then metadata fallback sharing exact original byte size, identical pixel dimensions,
+    /// and duration within ±0.25s.
     public static func groupDuplicateVideos(_ videos: [MediaItem]) -> [MediaItem] {
-        var buckets: [String: [Int]] = [:]
         var result = videos
+        var pathCounts: [String: Int] = [:]
+        for v in result where v.category == .hugeVideos {
+            if let p = v.nasBackupPath, !p.isEmpty {
+                pathCounts[p, default: 0] += 1
+            }
+        }
+
+        // Pass 1: SHA-256 exact match (only for videos independently bound to distinct NAS paths)
+        var bySha: [String: [Int]] = [:]
         for idx in result.indices {
             result[idx].duplicateGroupId = nil
+            let v = result[idx]
+            guard v.category == .hugeVideos else { continue }
+            guard let p = v.nasBackupPath, !p.isEmpty, pathCounts[p] == 1 else {
+                // Missing or shared NAS file binding — not independent SHA-256 evidence
+                continue
+            }
+            if let sha = v.nasSha256, !sha.isEmpty {
+                bySha[sha, default: []].append(idx)
+            }
+        }
+
+        // Pass 1: SHA-256 exact match
+        for sha in bySha.keys.sorted() {
+            let indices = bySha[sha] ?? []
+            guard indices.count >= 2 else { continue }
+            let gid = "sha:\(sha.prefix(12))"
+            for ci in indices {
+                result[ci].duplicateGroupId = gid
+            }
+        }
+
+        // Pass 2: Metadata fallback for ungrouped videos
+        var buckets: [String: [Int]] = [:]
+        for idx in result.indices where result[idx].duplicateGroupId == nil {
             let v = result[idx]
             guard v.category == .hugeVideos, v.primaryBytes > 0, v.pixelWidth > 0, v.pixelHeight > 0 else { continue }
             let key = "\(v.primaryBytes)_\(v.pixelWidth)x\(v.pixelHeight)"
             buckets[key, default: []].append(idx)
+        }
+
+        func assignMetadataGroup(cluster: [Int], in items: inout [MediaItem], counter: inout Int) {
+            guard cluster.count >= 2 else { return }
+            let knownShas = Set(cluster.compactMap { idx -> String? in
+                guard let s = items[idx].nasSha256, !s.isEmpty else { return nil }
+                return s
+            })
+            guard knownShas.count <= 1 else { return }
+            let gid = "dup-\(counter)"
+            counter += 1
+            for ci in cluster { items[ci].duplicateGroupId = gid }
         }
 
         var groupCounter = 1
@@ -388,19 +433,11 @@ public enum PairingEngine {
                 if abs(curr.durationSec - prev.durationSec) <= 0.25 {
                     cluster.append(sortedByDur[pos])
                 } else {
-                    if cluster.count >= 2 {
-                        let gid = "dup-\(groupCounter)"
-                        groupCounter += 1
-                        for ci in cluster { result[ci].duplicateGroupId = gid }
-                    }
+                    assignMetadataGroup(cluster: cluster, in: &result, counter: &groupCounter)
                     cluster = [sortedByDur[pos]]
                 }
             }
-            if cluster.count >= 2 {
-                let gid = "dup-\(groupCounter)"
-                groupCounter += 1
-                for ci in cluster { result[ci].duplicateGroupId = gid }
-            }
+            assignMetadataGroup(cluster: cluster, in: &result, counter: &groupCounter)
         }
         return result
     }

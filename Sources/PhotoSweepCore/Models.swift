@@ -330,6 +330,7 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
     public var deepScanAllPhotos: Bool
     public var includeHiddenAssets: Bool
     public var nasPhotosPath: String
+    public var unraidIndexPath: String
 
     public init(
         minVideoMB: Int = 250,
@@ -340,7 +341,8 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
         burstMinFrames: Int = 4,
         deepScanAllPhotos: Bool = false,
         includeHiddenAssets: Bool = false,
-        nasPhotosPath: String = "/Volumes/Media/Photos"
+        nasPhotosPath: String = "/Volumes/Media/Photos",
+        unraidIndexPath: String = "/Volumes/Media/PhotoSweep-Index/unraid_index.json"
     ) {
         self.minVideoMB = minVideoMB
         self.minLargePhotoMB = minLargePhotoMB
@@ -351,6 +353,21 @@ public struct ThresholdConfig: Codable, Hashable, Sendable {
         self.deepScanAllPhotos = deepScanAllPhotos
         self.includeHiddenAssets = includeHiddenAssets
         self.nasPhotosPath = nasPhotosPath
+        self.unraidIndexPath = unraidIndexPath
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.minVideoMB = try c.decodeIfPresent(Int.self, forKey: .minVideoMB) ?? 250
+        self.minLargePhotoMB = try c.decodeIfPresent(Int.self, forKey: .minLargePhotoMB) ?? 25
+        self.minLargePhotoMP = try c.decodeIfPresent(Double.self, forKey: .minLargePhotoMP) ?? 24.0
+        self.minLargePhotoWithMPMB = try c.decodeIfPresent(Int.self, forKey: .minLargePhotoWithMPMB) ?? 8
+        self.burstMaxGapSec = try c.decodeIfPresent(Double.self, forKey: .burstMaxGapSec) ?? 2.0
+        self.burstMinFrames = try c.decodeIfPresent(Int.self, forKey: .burstMinFrames) ?? 4
+        self.deepScanAllPhotos = try c.decodeIfPresent(Bool.self, forKey: .deepScanAllPhotos) ?? false
+        self.includeHiddenAssets = try c.decodeIfPresent(Bool.self, forKey: .includeHiddenAssets) ?? false
+        self.nasPhotosPath = try c.decodeIfPresent(String.self, forKey: .nasPhotosPath) ?? "/Volumes/Media/Photos"
+        self.unraidIndexPath = try c.decodeIfPresent(String.self, forKey: .unraidIndexPath) ?? "/Volumes/Media/PhotoSweep-Index/unraid_index.json"
     }
 
     public static let cacheMinVideoMB = 50
@@ -386,6 +403,15 @@ public struct BurstFrame: Codable, Hashable, Identifiable, Sendable {
     public let hasUserAdjustments: Bool
     public let canDelete: Bool
     public var nasBackupPath: String?
+    public var primaryBytes: Int64?
+    public var sharpnessScore: Double?
+    public var qualityScore: Double?
+    public var facesCount: Int?
+
+    public var primaryResourceBytes: Int64 {
+        if let p = primaryBytes, p > 0 { return p }
+        return bytes
+    }
 
     public init(
         id: String,
@@ -403,7 +429,11 @@ public struct BurstFrame: Codable, Hashable, Identifiable, Sendable {
         isFavorite: Bool = false,
         hasUserAdjustments: Bool = false,
         canDelete: Bool = true,
-        nasBackupPath: String? = nil
+        nasBackupPath: String? = nil,
+        primaryBytes: Int64? = nil,
+        sharpnessScore: Double? = nil,
+        qualityScore: Double? = nil,
+        facesCount: Int? = nil
     ) {
         self.id = id
         self.companionAssetId = companionAssetId
@@ -421,6 +451,10 @@ public struct BurstFrame: Codable, Hashable, Identifiable, Sendable {
         self.hasUserAdjustments = hasUserAdjustments
         self.canDelete = canDelete
         self.nasBackupPath = nasBackupPath
+        self.primaryBytes = primaryBytes
+        self.sharpnessScore = sharpnessScore
+        self.qualityScore = qualityScore
+        self.facesCount = facesCount
     }
 }
 
@@ -483,10 +517,13 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     public let keywords: [String]
     public let hasLocation: Bool
 
-    // Unraid icloudpd NAS Backup Status
+    // Unraid icloudpd NAS Backup Status + optional RTX A4000 Index Enrichment
     public var nasBackupPath: String?
     public var nasBackupVerified: Bool
     public var companionNasBackupPath: String?
+    public var nasSha256: String?
+    public var unraidQualityScore: Double?
+    public var unraidNearDupGroupId: String?
 
     public init(
         id: String,
@@ -540,7 +577,10 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         hasLocation: Bool = false,
         nasBackupPath: String? = nil,
         nasBackupVerified: Bool = false,
-        companionNasBackupPath: String? = nil
+        companionNasBackupPath: String? = nil,
+        nasSha256: String? = nil,
+        unraidQualityScore: Double? = nil,
+        unraidNearDupGroupId: String? = nil
     ) {
         self.id = id
         self.category = category
@@ -601,6 +641,9 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         self.nasBackupPath = nasBackupPath
         self.nasBackupVerified = nasBackupVerified
         self.companionNasBackupPath = companionNasBackupPath
+        self.nasSha256 = nasSha256
+        self.unraidQualityScore = unraidQualityScore
+        self.unraidNearDupGroupId = unraidNearDupGroupId
     }
 
     public var companionNasBackedUp: Bool {

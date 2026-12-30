@@ -351,6 +351,10 @@ struct LoupeCullView: View {
                     if f.isFavorite {
                         PillBadge(text: "FAV", color: .pink, filled: true)
                     }
+                    if let q = f.qualityScore {
+                        PillBadge(text: "A4000 · \(Int(q.rounded()))", color: Darkroom.nas)
+                            .background(Capsule().fill(Color.black.opacity(0.75)))
+                    }
                     if burstDec == .keepBestDeleteRest {
                         PillBadge(text: isKeeper ? "KEEP" : "WILL DEL", color: isKeeper ? Darkroom.keep : Darkroom.delete, filled: true)
                     } else if burstDec != .undecided {

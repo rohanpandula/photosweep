@@ -10,6 +10,7 @@ public struct BurstShotInput: Sendable, Hashable {
     public let uti: String
     public let creationDate: Date?
     public let totalBytes: Int64
+    public let primaryBytes: Int64
     public let pixelWidth: Int
     public let pixelHeight: Int
     public let isFavorite: Bool
@@ -27,6 +28,7 @@ public struct BurstShotInput: Sendable, Hashable {
         uti: String,
         creationDate: Date?,
         totalBytes: Int64,
+        primaryBytes: Int64? = nil,
         pixelWidth: Int,
         pixelHeight: Int,
         isFavorite: Bool = false,
@@ -43,6 +45,7 @@ public struct BurstShotInput: Sendable, Hashable {
         self.uti = uti
         self.creationDate = creationDate
         self.totalBytes = totalBytes
+        self.primaryBytes = primaryBytes ?? totalBytes
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         self.isFavorite = isFavorite
@@ -95,7 +98,11 @@ public enum BurstEngine {
                 isFavorite: f.isFavorite,
                 hasUserAdjustments: f.hasUserAdjustments,
                 canDelete: f.canDelete,
-                nasBackupPath: f.nasBackupPath
+                nasBackupPath: f.nasBackupPath,
+                primaryBytes: f.primaryBytes,
+                sharpnessScore: f.sharpnessScore,
+                qualityScore: f.qualityScore,
+                facesCount: f.facesCount
             )
         }
 
@@ -209,7 +216,8 @@ public enum BurstEngine {
                 isFavorite: shot.isFavorite,
                 hasUserAdjustments: shot.hasUserAdjustments,
                 canDelete: shot.canDelete,
-                nasBackupPath: shot.nasBackupPath
+                nasBackupPath: shot.nasBackupPath,
+                primaryBytes: shot.primaryBytes
             )
         }
 
@@ -255,10 +263,26 @@ public enum BurstEngine {
         )
     }
 
-    /// Recomputes suggested keepers after real PhotoKit byte sizes are loaded for rapid-fire clusters.
+    /// Recomputes suggested keepers using Unraid RTX A4000 quality/sharpness scores when available,
+    /// falling back to real PhotoKit byte sizes otherwise. Always preserves favorites and edited frames.
     public static func recomputeRapidFireKeepers(frames: [BurstFrame]) -> [BurstFrame] {
         guard !frames.isEmpty else { return frames }
         let hasFavOrEdited = frames.contains { $0.isFavorite || $0.hasUserAdjustments }
+        let hasQualityScores = frames.allSatisfy { $0.qualityScore != nil }
+
+        let bestScoredId: String? = {
+            guard hasQualityScores else { return nil }
+            return frames.max { a, b in
+                let qa = a.qualityScore ?? -1
+                let qb = b.qualityScore ?? -1
+                if qa != qb { return qa < qb }
+                let sa = a.sharpnessScore ?? -1
+                let sb = b.sharpnessScore ?? -1
+                if sa != sb { return sa < sb }
+                return a.bytes < b.bytes
+            }?.id
+        }()
+
         let maxBytes = frames.map(\.bytes).max() ?? 0
         var assignedFallback = false
 
@@ -266,6 +290,8 @@ public enum BurstEngine {
             let keep: Bool
             if hasFavOrEdited {
                 keep = f.isFavorite || f.hasUserAdjustments
+            } else if let bestScoredId {
+                keep = (f.id == bestScoredId)
             } else if !assignedFallback && (maxBytes == 0 || f.bytes == maxBytes) {
                 keep = true
                 assignedFallback = true
@@ -288,9 +314,58 @@ public enum BurstEngine {
                 isFavorite: f.isFavorite,
                 hasUserAdjustments: f.hasUserAdjustments,
                 canDelete: f.canDelete,
-                nasBackupPath: f.nasBackupPath
+                nasBackupPath: f.nasBackupPath,
+                primaryBytes: f.primaryBytes,
+                sharpnessScore: f.sharpnessScore,
+                qualityScore: f.qualityScore,
+                facesCount: f.facesCount
             )
         }
+    }
+
+    /// Returns burst IDs whose queued decision/keepers must be invalidated after a rescan:
+    /// - frame membership changed or burst disappeared
+    /// - a newly favorited, edited, or user-picked frame would be deleted by the active keeper set
+    /// - auto-suggested keepers changed on an un-overridden `keepBestDeleteRest` burst
+    public static func burstIdsToInvalidateAfterRescan(
+        previous: AuditSnapshot,
+        next: AuditSnapshot,
+        decisions: [String: CullDecision],
+        burstKeeperIds: [String: Set<String>]
+    ) -> Set<String> {
+        var prevMap: [String: MediaItem] = [:]
+        for item in previous.items where item.category == .bursts {
+            prevMap[item.id] = item
+        }
+        var nextMap: [String: MediaItem] = [:]
+        for item in next.items where item.category == .bursts {
+            nextMap[item.id] = item
+        }
+
+        var invalidate: Set<String> = []
+        for (burstId, oldItem) in prevMap {
+            guard let newItem = nextMap[burstId] else {
+                invalidate.insert(burstId)
+                continue
+            }
+            if Set(oldItem.burstFrames.map(\.id)) != Set(newItem.burstFrames.map(\.id)) {
+                invalidate.insert(burstId)
+                continue
+            }
+            let hasActiveKeepers = burstKeeperIds[burstId] != nil
+            if hasActiveKeepers || decisions[burstId] == .keepBestDeleteRest {
+                let newProtected = Set(newItem.burstFrames.filter { $0.isFavorite || $0.hasUserAdjustments || $0.isUserPick }.map(\.id))
+                let prevSuggested = Set(oldItem.burstFrames.filter(\.isSuggestedKeep).map(\.id))
+                let nextSuggested = Set(newItem.burstFrames.filter(\.isSuggestedKeep).map(\.id))
+                let activeKeepers = burstKeeperIds[burstId] ?? prevSuggested
+                if !newProtected.subtracting(activeKeepers).isEmpty {
+                    invalidate.insert(burstId)
+                } else if !hasActiveKeepers && prevSuggested != nextSuggested {
+                    invalidate.insert(burstId)
+                }
+            }
+        }
+        return invalidate
     }
 
     private static func computeSpan(frames: [BurstFrame]) -> Double {

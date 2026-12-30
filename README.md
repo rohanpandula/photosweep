@@ -47,6 +47,19 @@ Install the included zero-dependency Node 24 plugin (`dev.photosweep.deck.sdPlug
 | Dial 3 | Cycle Sort Order · Tap: Fit ↔ 100% Zoom (or Play/Pause) |
 | Dial 4 | Min MB / Burst Group / Filter · Tap: Clear Decision |
 
+## Unraid RTX A4000 Indexer (Optional)
+Run the included read-only Docker indexer on Unraid (`10.0.0.100`) to compute cryptographic SHA-256 hashes, perceptual dHash near-duplicate clusters, and focus/face-weighted burst quality scores locally next to your NAS media:
+
+- Strictly read-only mount on `/mnt/user/Media/Photos` (`:ro`), capped at `--cpus=8` and `--gpu-budget-mb 450`.
+- Uses FP16 CUDA kernels on the RTX A4000 when free VRAM ≥ 300 MiB (clamping its memory fraction safely alongside Ollama) and automatically falls back to multi-core CPU OpenCV otherwise.
+- Incremental SQLite checkpoints (`cache.sqlite`) with atomic JSON export on completion to `/mnt/user/Media/PhotoSweep-Index/unraid_index.json` (mounted at `/Volumes/Media/PhotoSweep-Index/unraid_index.json`).
+- Unlocks **NAS Match · A4000 Indexed** (with indexed NAS SHA-256 digest), exact SHA-256 video duplicate grouping in **Huge Videos**, and **A4000** focus/face-weighted burst keeper ranking in **Bursts** (while also recording photo exact/near-duplicate group IDs in `unraid_index.json`).
+
+```bash
+./Scripts/deploy-unraid-a4000.sh --smoke-test   # 120-file bounded verification
+./Scripts/deploy-unraid-a4000.sh --start-full   # detached incremental full run
+```
+
 ## Build & Test
 ```bash
 swift test
@@ -54,3 +67,5 @@ node --test StreamDeck/test/plugin.test.mjs
 ./Scripts/build-app.sh
 open build/PhotoSweep.app
 ```
+
+A zero-dependency static landing page (using synthetic screenshots) is available at `website/index.html`.

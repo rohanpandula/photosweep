@@ -99,6 +99,11 @@ struct InspectorView: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(Darkroom.textSecondary)
                         }
+                        if item.nasBackupVerified, let sha = item.nasSha256 {
+                            Text("NAS SHA-256: \(sha.prefix(16))…")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(Darkroom.nas)
+                        }
                         if let path = item.nasBackupPath {
                             Text(path)
                                 .font(.system(size: 10, design: .monospaced))
@@ -163,6 +168,9 @@ struct InspectorView: View {
                         if item.durationSec > 0 {
                             specRow("Duration", ByteFmt.duration(item.durationSec))
                             specRow("Bitrate", String(format: "%.1f Mbps", item.bitrateMbps))
+                        }
+                        if let q = item.unraidQualityScore {
+                            specRow("A4000 Score", String(format: "%.1f / 100", q))
                         }
                         if item.category == .bursts {
                             specRow("Frames", "\(item.burstFrames.count) (\(String(format: "%.1fs", item.burstSpanSec)) span)")
@@ -233,6 +241,7 @@ struct InspectorView: View {
     }
 
     private func nasHeading(item: MediaItem, isSep: Bool, fullyMatched: Bool) -> String {
+        if fullyMatched && item.nasSha256 != nil { return "NAS Match · A4000 Indexed" }
         if fullyMatched { return "NAS Match (date + size)" }
         if isSep && item.nasBackupVerified { return "RAW on NAS · JPEG local" }
         return "Not matched on NAS"

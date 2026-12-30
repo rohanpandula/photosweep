@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111318">
+  <meta name="description" content="Review RAW pairs, large photos, videos and bursts in Apple Photos. Estimate savings and verify your archives with PhotoSweep for macOS.">
+  <title>PhotoSweep — Precision cleanup for Apple Photos</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="mark" viewBox="0 0 32 32">
+        <g fill="currentColor" stroke="none">
+          <path id="shutter" d="M1.52 10.5A15.5 15.5 0 0 1 11.75 1.1L17.18 10.5Z"/>
+          <use href="#shutter" transform="rotate(60 16 16)"/><use href="#shutter" transform="rotate(120 16 16)"/>
+          <use href="#shutter" transform="rotate(180 16 16)"/><use href="#shutter" transform="rotate(240 16 16)"/>
+          <use href="#shutter" transform="rotate(300 16 16)"/>
+        </g>
+      </symbol>
+      <symbol id="apple" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M17.1 1c.13 1.27-.46 2.65-1.24 3.58-.81.96-2.13 1.7-3.44 1.6-.17-1.24.47-2.61 1.21-3.46C14.46 1.75 15.93 1.05 17.1 1ZM21 17.04c-.34.93-.76 1.8-1.39 2.7-1 1.45-2 2.96-3.62 2.99-1.56.03-2.08-.94-3.88-.94s-2.37.91-3.85.97c-1.56.06-2.75-1.6-3.78-3.05-2.1-3.02-3.71-8.53-1.54-11.35 1.03-1.35 2.46-2.14 4.32-2.17 1.55-.03 3.14 1.03 4.13 1.03 1 0 2.95-1.26 4.98-1.07 1 .05 3.09.41 4.42 2.37-3.74 2.25-3.32 7.02.21 8.52Z"/></symbol>
+      <symbol id="pair" viewBox="0 0 24 24"><rect x="7" y="7" width="14" height="14" rx="3"/><path d="M3 16V6a3 3 0 0 1 3-3h10M7 17l4.5-4.5 4 4 2-2L21 18"/></symbol>
+      <symbol id="loupe" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M10.5 3v15"/></symbol>
+      <symbol id="video" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4Z"/></symbol>
+      <symbol id="photo" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m3 17 5-5 4 4 4-5 5 5"/><circle cx="9" cy="8" r="1"/></symbol>
+      <symbol id="burst" viewBox="0 0 24 24"><rect x="3" y="9" width="18" height="12" rx="2.5"/><path d="M5 6h14M7 3h10"/></symbol>
+      <symbol id="raw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9.6 7.85h10.8M14.4 7.85l5.4 9.35M16.8 12l-5.4 9.35M14.4 16.15H3.6M9.6 16.15 4.2 6.8M7.2 12l5.4-9.35"/></symbol>
+      <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+      <symbol id="chart" viewBox="0 0 24 24"><path d="M4 20v-6m5 6V9m5 11V4m5 16V7" stroke-width="2.6"/></symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></symbol>
+      <symbol id="undo" viewBox="0 0 24 24"><path d="M9 4 3 10l6 6M3 10h12a6 6 0 0 1 6 6v3"/></symbol>
+      <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+      <symbol id="move" viewBox="0 0 24 24"><path d="M12 2v12m-5-5 5 5 5-5M4 14v6h16v-6"/></symbol>
+      <symbol id="stage" viewBox="0 0 24 24"><path d="M2 19V5h8l2 3h10v11Z"/></symbol>
+      <symbol id="star" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></symbol>
+      <symbol id="review" viewBox="0 0 24 24"><path d="m3 6 2 2 4-4m-6 9 2 2 4-4m-6 9 2 2 4-4M12 6h9m-9 7h9m-9 7h9"/></symbol>
+      <symbol id="cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8 8l13 13M8 16 21 3"/></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+    </defs>
+  </svg>
+  <a class="skip" href="#preview">Skip to app preview</a>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg>PhotoSweep</a>
+      <nav id="nav" aria-label="Main">
+        <a href="#buckets">Buckets</a><a href="#controls">Controls</a><a href="#safety">Safety</a><a href="#estimator">Estimator</a><a href="#quick-start">Quick Start</a>
+      </nav>
+      <a class="platform" href="#quick-start"><svg aria-hidden="true"><use href="#apple"/></svg>macOS 14+ <span>· &nbsp;Native SwiftUI</span></a>
+      <button id="menu" aria-label="Navigation" aria-expanded="false" aria-controls="nav"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="sky" aria-hidden="true"><canvas></canvas><i></i><i></i></div>
+      <div class="intro wrap">
+        <h1 id="title">Reclaim terabytes.<br><span>Protect your originals.</span></h1>
+        <p>Clean up Apple Photos and iCloud Photos with PhotoKit. Browse without iCloud downloads, verify exports with SHA‑256, and resume where you left off.</p>
+        <div class="actions">
+          <a class="btn primary" href="#quick-start"><svg aria-hidden="true"><use href="#terminal"/></svg>Quick Start</a>
+          <a class="btn" href="#estimator"><svg aria-hidden="true"><use href="#chart"/></svg>Estimate savings</a>
+        </div>
+      </div>
+      <figure id="preview" class="wrap">
+        <div class="tabs views" role="tablist" aria-label="App previews"></div>
+        <div class="window" id="screen" role="tabpanel">
+          <div class="chrome"><i aria-hidden="true"></i>PhotoSweep<button data-zoom aria-label="Expand screenshot"><svg aria-hidden="true"><use href="#expand"/></svg></button></div>
+          <button class="shots" data-zoom aria-label="Enlarge selected app screenshot">
+            <img src="assets/shot-raw-jpeg.png" alt="RAW and JPEG pairs with estimated savings and a metadata inspector" fetchpriority="high">
+            <img src="assets/shot-loupe.png" alt="Side-by-side inspection of a RAW file and its JPEG" aria-hidden="true">
+            <img src="assets/shot-videos.png" alt="Large videos sorted in the grid with HEVC options" aria-hidden="true">
+            <img src="assets/shot-large-photos.png" alt="Large photos with downscale settings" aria-hidden="true">
+            <img src="assets/shot-bursts.png" alt="Burst loupe and frame-by-frame filmstrip" aria-hidden="true">
+            <img src="assets/shot-raw-only.png" alt="Standalone RAW files available for conversion" aria-hidden="true">
+          </button>
+        </div>
+        <figcaption><span id="caption" aria-live="polite"></span><span>Atomic exports · Resumable journal · Stream Deck +</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="wrap block" id="buckets">
+      <div class="kicker">01 / Buckets</div>
+      <h2>Five ways to make room.</h2>
+      <div class="cards">
+        <a href="#preview" class="pairs">
+          <svg aria-hidden="true"><use href="#pair"/></svg><h3>RAW + JPEG Pairs</h3>
+          <p>Strip the RAW from a single stacked asset or a separate pair. For separate files, PhotoSweep first syncs favorites, GPS, captions, keywords, ratings and albums to the surviving JPEG.</p>
+          <span>Preview pairs <svg aria-hidden="true"><use href="#arrow"/></svg></span>
+        </a>
+        <a href="#preview" class="videos">
+          <svg aria-hidden="true"><use href="#video"/></svg><h3>Huge Videos</h3>
+          <p>Sort by bitrate or duration and group duplicates. Press <kbd>H</kbd> for HEVC transcode. PhotoSweep protects HDR, Dolby Vision, Cinematic, Slo-Mo, Spatial and edited clips.</p>
+          <span>Preview videos <svg aria-hidden="true"><use href="#arrow"/></svg></span>
+        </a>
+        <a href="#preview" class="large">
+          <svg aria-hidden="true"><use href="#photo"/></svg><h3>Large Photos</h3>
+          <p>Downscale with ImageIO. Keep EXIF, GPS and the original color profile, with pixels oriented upright.</p>
+          <span>Preview downscaling <svg aria-hidden="true"><use href="#arrow"/></svg></span>
+        </a>
+        <a href="#preview" class="bursts">
+          <svg aria-hidden="true"><use href="#burst"/></svg><h3>Bursts</h3>
+          <p>Review native Apple Bursts and camera rapid-fire sequences. Toggle keepers with <kbd>T</kbd> in the loupe, then decide on the whole group at once.</p>
+          <span>Preview filmstrip <svg aria-hidden="true"><use href="#arrow"/></svg></span>
+        </a>
+        <a href="#preview" class="standalone">
+          <svg aria-hidden="true"><use href="#raw"/></svg><h3>RAW Only</h3>
+          <p>Process standalone ProRAW, DNG, ARW, RAF and NEF files in 16-bit Display P3 with CIRAWFilter. Save as HEIC or JPEG.</p>
+          <span>Preview conversion <svg aria-hidden="true"><use href="#arrow"/></svg></span>
+        </a>
+      </div>
+    </section>
+
+    <section class="wrap block" id="controls">
+      <div class="kicker">02 / Controls</div>
+      <h2>Zero wrist travel.</h2>
+      <p class="lead">Cull with your left hand and navigate with your right. Try the Elgato Stream Deck + here with sample data. Nothing touches your library.</p>
+      <div class="tabs modes" role="tablist" aria-label="Control mode"></div>
+      <div class="workbench" id="hardware" role="tabpanel">
+        <div class="sim">
+          <div class="deck">
+            <div class="engraved">STREAM DECK <b>+</b></div>
+            <div class="keys"></div>
+            <div class="strip" aria-hidden="true"></div>
+            <div class="dials"></div>
+          </div>
+          <p id="feedback" role="status"></p>
+        </div>
+        <div class="reference">
+          <h3>Keyboard shortcuts</h3>
+          <div class="shortcuts">
+            <div><h4>Left hand · Cull</h4>
+              <p><kbd>F</kbd> <span id="keep">Keep</span></p><p><kbd id="smart">D</kbd> <span id="clean">Strip RAW</span></p>
+              <p><kbd>R</kbd> Move &amp; Delete</p><p><kbd>X</kbd> <span id="remove">Delete both</span></p>
+              <p><kbd id="stageKey">S</kbd> <span id="stageText">Stage to album</span></p><p><kbd>Z</kbd> Undo</p>
+            </div>
+            <div><h4>Right hand · Navigate</h4>
+              <p><kbd>←</kbd><kbd>→</kbd> Navigate</p><p><kbd>[</kbd><kbd>]</kbd> Burst group</p>
+              <p><kbd>N</kbd> Next undecided</p><p><kbd>G</kbd> Grid / Loupe</p>
+              <p><kbd>Space</kbd> Play / Zoom</p><p><kbd>⌘↩</kbd> Review</p>
+            </div>
+          </div>
+          <button class="btn small" data-zoom><kbd>?</kbd> All shortcuts <svg aria-hidden="true"><use href="#expand"/></svg>
+            <img hidden src="assets/shot-shortcuts.png" alt="Full keyboard shortcut reference">
+          </button>
+          <h4>Try the dials</h4>
+          <p>Press a dial or use the arrows beside it to turn it. Select a key on the deck to try its shortcuts from your keyboard.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap block" id="safety">
+      <div class="kicker">03 / Safety</div>
+      <h2>Review before you apply.</h2>
+      <div class="safety-row">
+        <div>
+          <h3>Built-in protections</h3>
+          <dl>
+            <dt>PhotoKit only</dt>
+            <dd>PhotoSweep never touches <code>Photos.sqlite</code>. Scanning and browsing request zero downloads from iCloud. Shared and synced libraries are excluded by default.</dd>
+            <dt>Verified archives</dt>
+            <dd>Move &amp; Delete uses atomic exports (<code>.tmp → rename</code>) and verifies every resource with a full SHA-256 hash before deletion. Live Photos require the still and its <code>.pairedVideo</code>.</dd>
+            <dt>Keep applies across buckets</dt>
+            <dd>Explicit Keep decisions survive Clear Queue. Reset All clears them too. Check your queued actions and local free space before applying. PhotoSweep runs its own disk space preflight.</dd>
+            <dt>Resume interrupted work</dt>
+            <dd><code>session.json</code> saves decisions and settings. The per-asset journal, <code>active_journal.json</code>, lets you resume a paused or interrupted run.</dd>
+          </dl>
+        </div>
+        <button class="review" data-zoom aria-label="Enlarge Review and Apply Queue screenshot"><img src="assets/shot-review.png" alt="Review and Apply Queue with sample decisions, safety checks and storage estimates"></button>
+      </div>
+      <aside>
+        <h3>What to check before deleting</h3>
+        <div class="notes">
+          <p><strong>iCloud storage</strong>Recently Deleted’s 30-day recovery window requires free iCloud storage. If you’re over quota, Apple may permanently remove deleted items immediately. Archive first.</p>
+          <p><strong>Replacement files</strong>Replacements get new UUIDs. People, Memories, Shared Albums and <code>.AAE</code> edit stacks don’t transfer. Keep the original if you need these links or edits.</p>
+          <p><strong>Unraid and icloudpd</strong>With <code>auto_delete=false</code>, originals stay on the NAS and new derivatives download alongside them. Point Move &amp; Delete outside that tree, for example to <code>/Volumes/Media/PhotoSweep-Archive</code>.</p>
+        </div>
+      </aside>
+    </section>
+
+    <section class="wrap block" id="estimator">
+      <div class="kicker">04 / Storage estimator</div>
+      <h2>How much could you reclaim?</h2>
+      <p class="lead">Set the size of each group in GB. Count each file once and include only eligible clips for HEVC.</p>
+      <div class="calculator">
+        <div>
+          <div id="ranges"></div>
+          <button class="btn small" id="example"><svg aria-hidden="true"><use href="#undo"/></svg>Load 3.87 TB Example</button>
+          <p class="hint">The example covers 3,611 GB of a 3,870 GB library.</p>
+        </div>
+        <div class="result">
+          <h3>Estimated space reclaimed</h3>
+          <output id="total" aria-live="polite"></output>
+          <p id="summary"></p>
+          <div id="bar" aria-hidden="true"></div>
+          <div id="breakdown"></div>
+          <p class="hint">Percentages are illustrative savings rates. Actual sizes depend on formats, presets and keepers. Estimates exclude archive storage and use 1,000 GB per TB.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap block" id="quick-start">
+      <div class="kicker">05 / Quick Start</div>
+      <h2>Build PhotoSweep on your Mac.</h2>
+      <div class="setup">
+        <div>
+          <p>Run these commands from the project root with macOS 14+ and Xcode’s Swift 6 toolchain.</p>
+          <p><strong>Optional hardware</strong> The Elgato Stream Deck + plugin uses its built-in Node 24 host with zero dependencies. Skip its install step if you use the keyboard alone.</p>
+          <p><strong>Optional archive</strong> Mount an Unraid or NAS SMB share to export originals off your Mac.</p>
+        </div>
+        <ol class="commands">
+          <li><code>swift test</code></li>
+          <li><code>node --test StreamDeck/test/plugin.test.mjs</code></li>
+          <li><code>./Scripts/build-app.sh</code></li>
+          <li><small>Optional · Stream Deck +</small><code>./Scripts/install-streamdeck.sh</code></li>
+          <li><code>open build/PhotoSweep.app</code></li>
+        </ol>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap"><a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg>PhotoSweep</a><span>Screenshots use synthetic photos.</span><a href="#top">Back to top ↑</a></footer>
+  <dialog aria-label="Screenshot viewer"><button aria-label="Close screenshot" autofocus><svg aria-hidden="true"><use href="#close"/></svg></button><img src="assets/shot-raw-jpeg.png" alt=""></dialog>
+</body>
+</html>

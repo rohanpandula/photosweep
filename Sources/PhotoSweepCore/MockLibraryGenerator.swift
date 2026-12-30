@@ -79,7 +79,8 @@ public enum MockLibraryGenerator {
                 hasLocation: true,
                 nasBackupPath: "/Volumes/Media/Photos/2026/09/12/HASS_A0001842.3FR",
                 nasBackupVerified: true,
-                companionNasBackupPath: "/Volumes/Media/Photos/2026/09/12/HASS_A0001842.JPG"
+                companionNasBackupPath: "/Volumes/Media/Photos/2026/09/12/HASS_A0001842.JPG",
+                nasSha256: "9b74c9897bac770ffc029102a200c5de11aa42d81f67e0e1d8c57c2c13ab9901"
             ),
             MediaItem(
                 id: "pair:mock-raw-4",
@@ -347,7 +348,10 @@ public enum MockLibraryGenerator {
                 isUserPick: i == 7,
                 isSuggestedKeep: i == 4 || i == 7,
                 isFavorite: i == 7,
-                nasBackupPath: "/Volumes/Media/Photos/2026/09/05/\(fname)"
+                nasBackupPath: "/Volumes/Media/Photos/2026/09/05/\(fname)",
+                sharpnessScore: i == 4 ? 912.4 : Double(210 + i * 35),
+                qualityScore: i == 4 ? 94.2 : (i == 7 ? 89.5 : Double(52 + i * 3)),
+                facesCount: 1
             ))
         }
         if let nb = BurstEngine.buildNativeBurstItem(burstIdentifier: "MOCK-BURST-1", frames: nativeFrames, albums: [albFamily]) {

@@ -236,6 +236,18 @@ public enum PhotoKitScanner {
             // Step 3: Classify RAW assets (Stacked vs Unstacked candidates)
             let nasIndex = NASBackupIndex(rootPath: thresholds.nasPhotosPath)
             let nasAvailable = nasIndex.isAvailable
+            let unraidIndex = UnraidIndex.load(from: thresholds.unraidIndexPath)
+
+            func lookupUnraidRecord(nasURL: URL?, filename: String, creationDate: Date?, expectedBytes: Int64) -> UnraidFileRecord? {
+                guard let unraidIndex, expectedBytes > 0 else { return nil }
+                if let nasURL {
+                    return unraidIndex.record(forNasPath: nasURL.path, nasRootPath: thresholds.nasPhotosPath, expectedBytes: expectedBytes)
+                }
+                if !nasAvailable {
+                    return unraidIndex.find(filename: filename, creationDate: creationDate, expectedBytes: expectedBytes)
+                }
+                return nil
+            }
 
             var items: [MediaItem] = []
             var stackedById: [String: MediaItem] = [:]
@@ -287,6 +299,7 @@ public enum PhotoKitScanner {
                         let compUTI = PhotoKitHelpers.resourceUTI(comp)
                         let compBytes = PhotoKitHelpers.resourceByteSize(comp)
                         let nasURL = nasAvailable ? nasIndex.findBackup(filename: rawName, creationDate: asset.creationDate, expectedBytes: rawBytes) : nil
+                        let aiRec = lookupUnraidRecord(nasURL: nasURL, filename: rawName, creationDate: asset.creationDate, expectedBytes: rawBytes)
 
                         let stackedItem = MediaItem(
                             id: aid,
@@ -318,7 +331,10 @@ public enum PhotoKitScanner {
                             keywords: extInfo.keywords,
                             hasLocation: asset.location != nil,
                             nasBackupPath: nasURL?.path,
-                            nasBackupVerified: nasURL != nil
+                            nasBackupVerified: nasURL != nil,
+                            nasSha256: aiRec?.sha256,
+                            unraidQualityScore: aiRec?.qualityScore,
+                            unraidNearDupGroupId: aiRec?.nearDupGroupId
                         )
                         items.append(stackedItem)
                         stackedById[aid] = stackedItem
@@ -373,6 +389,7 @@ public enum PhotoKitScanner {
                     }
                     let nasURL = nasAvailable ? nasIndex.findBackup(filename: match.raw.filename, creationDate: match.raw.creationDate, expectedBytes: match.raw.bytes) : nil
                     let compNasURL = nasAvailable ? nasIndex.findBackup(filename: compName, creationDate: match.jpeg.creationDate, expectedBytes: compBytes) : nil
+                    let aiRec = lookupUnraidRecord(nasURL: nasURL, filename: match.raw.filename, creationDate: match.raw.creationDate, expectedBytes: match.raw.bytes)
                     let totalBytes = match.raw.bytes + compBytes
                     items.append(MediaItem(
                         id: "pair:\(match.raw.id)",
@@ -406,7 +423,10 @@ public enum PhotoKitScanner {
                         hasLocation: match.raw.hasLocation,
                         nasBackupPath: nasURL?.path,
                         nasBackupVerified: nasURL != nil,
-                        companionNasBackupPath: compNasURL?.path
+                        companionNasBackupPath: compNasURL?.path,
+                        nasSha256: aiRec?.sha256,
+                        unraidQualityScore: aiRec?.qualityScore,
+                        unraidNearDupGroupId: aiRec?.nearDupGroupId
                     ))
                     rapidShots.append(BurstShotInput(
                         primaryAssetId: match.raw.id,
@@ -416,6 +436,7 @@ public enum PhotoKitScanner {
                         uti: match.raw.uti,
                         creationDate: match.raw.creationDate,
                         totalBytes: totalBytes,
+                        primaryBytes: match.raw.bytes,
                         pixelWidth: match.raw.pixelWidth,
                         pixelHeight: match.raw.pixelHeight,
                         isFavorite: match.raw.isFavorite || match.jpeg.isFavorite,
@@ -431,6 +452,7 @@ public enum PhotoKitScanner {
             for raw in pairing.standalone {
                 autoreleasepool {
                     let nasURL = nasAvailable ? nasIndex.findBackup(filename: raw.filename, creationDate: raw.creationDate, expectedBytes: raw.bytes) : nil
+                    let aiRec = lookupUnraidRecord(nasURL: nasURL, filename: raw.filename, creationDate: raw.creationDate, expectedBytes: raw.bytes)
                     items.append(MediaItem(
                         id: raw.id,
                         category: .standaloneRaw,
@@ -453,7 +475,10 @@ public enum PhotoKitScanner {
                         keywords: raw.keywords,
                         hasLocation: raw.hasLocation,
                         nasBackupPath: nasURL?.path,
-                        nasBackupVerified: nasURL != nil
+                        nasBackupVerified: nasURL != nil,
+                        nasSha256: aiRec?.sha256,
+                        unraidQualityScore: aiRec?.qualityScore,
+                        unraidNearDupGroupId: aiRec?.nearDupGroupId
                     ))
                     rapidShots.append(BurstShotInput(
                         primaryAssetId: raw.id,
@@ -461,6 +486,7 @@ public enum PhotoKitScanner {
                         uti: raw.uti,
                         creationDate: raw.creationDate,
                         totalBytes: raw.bytes,
+                        primaryBytes: raw.bytes,
                         pixelWidth: raw.pixelWidth,
                         pixelHeight: raw.pixelHeight,
                         isFavorite: raw.isFavorite,
@@ -493,6 +519,7 @@ public enum PhotoKitScanner {
                         let fname = best.map { PhotoKitHelpers.resourceFilename($0) } ?? "IMG.JPG"
                         let uti = best.map { PhotoKitHelpers.resourceUTI($0) } ?? "public.jpeg"
                         let nasURL = nasAvailable ? nasIndex.findBackup(filename: fname, creationDate: a.creationDate, expectedBytes: bytes) : nil
+                        let aiRec = lookupUnraidRecord(nasURL: nasURL, filename: fname, creationDate: a.creationDate, expectedBytes: bytes)
                         let types = a.burstSelectionTypes
 
                         frames.append(BurstFrame(
@@ -508,7 +535,11 @@ public enum PhotoKitScanner {
                             isFavorite: a.isFavorite,
                             hasUserAdjustments: PhotoKitHelpers.hasUserAdjustments(a),
                             canDelete: a.canPerform(.delete),
-                            nasBackupPath: nasURL?.path
+                            nasBackupPath: nasURL?.path,
+                            primaryBytes: bytes,
+                            sharpnessScore: aiRec?.sharpness,
+                            qualityScore: aiRec?.qualityScore,
+                            facesCount: aiRec?.facesCount
                         ))
                         for alb in (assetAlbums[aid] ?? []) where !seenAlb.contains(alb.id) {
                             seenAlb.insert(alb.id)
@@ -531,6 +562,7 @@ public enum PhotoKitScanner {
                         uti: existing.uti,
                         creationDate: existing.creationDate,
                         totalBytes: existing.totalBytes,
+                        primaryBytes: existing.primaryBytes,
                         pixelWidth: existing.pixelWidth,
                         pixelHeight: existing.pixelHeight,
                         isFavorite: existing.isFavorite,
@@ -577,8 +609,11 @@ public enum PhotoKitScanner {
                                 uti = PhotoKitHelpers.resourceUTI(best)
                             }
                         }
+                        let lookupBytes: Int64 = (f.primaryBytes ?? 0) > 0 ? f.primaryBytes! : bytes
+                        let resolvedPrimaryBytes: Int64? = (f.primaryBytes ?? 0) > 0 ? f.primaryBytes : (bytes > 0 ? bytes : nil)
                         let nasURL = f.nasBackupPath.map { URL(fileURLWithPath: $0) }
-                            ?? (nasAvailable ? nasIndex.findBackup(filename: fname, creationDate: f.creationDate, expectedBytes: bytes) : nil)
+                            ?? (nasAvailable ? nasIndex.findBackup(filename: fname, creationDate: f.creationDate, expectedBytes: lookupBytes) : nil)
+                        let aiRec = lookupUnraidRecord(nasURL: nasURL, filename: fname, creationDate: f.creationDate, expectedBytes: lookupBytes)
                         updatedFrames.append(BurstFrame(
                             id: f.id,
                             companionAssetId: f.companionAssetId,
@@ -595,7 +630,11 @@ public enum PhotoKitScanner {
                             isFavorite: f.isFavorite,
                             hasUserAdjustments: f.hasUserAdjustments,
                             canDelete: f.canDelete,
-                            nasBackupPath: nasURL?.path
+                            nasBackupPath: nasURL?.path,
+                            primaryBytes: resolvedPrimaryBytes,
+                            sharpnessScore: aiRec?.sharpness,
+                            qualityScore: aiRec?.qualityScore,
+                            facesCount: aiRec?.facesCount
                         ))
                     }
                     let rankedFrames = BurstEngine.recomputeRapidFireKeepers(frames: updatedFrames)
@@ -658,6 +697,7 @@ public enum PhotoKitScanner {
 
                     let extInfo = PhotoKitHelpers.extendedInfo(asset)
                     let nasURL = nasAvailable ? nasIndex.findBackup(filename: fname, creationDate: asset.creationDate, expectedBytes: bytes) : nil
+                    let aiRec = lookupUnraidRecord(nasURL: nasURL, filename: fname, creationDate: asset.creationDate, expectedBytes: bytes)
 
                     items.append(MediaItem(
                         id: aid,
@@ -685,7 +725,10 @@ public enum PhotoKitScanner {
                         keywords: extInfo.keywords,
                         hasLocation: asset.location != nil,
                         nasBackupPath: nasURL?.path,
-                        nasBackupVerified: nasURL != nil
+                        nasBackupVerified: nasURL != nil,
+                        nasSha256: aiRec?.sha256,
+                        unraidQualityScore: aiRec?.qualityScore,
+                        unraidNearDupGroupId: aiRec?.nearDupGroupId
                     ))
                 }
                 if idx % lpStep == 0 {
@@ -730,6 +773,7 @@ public enum PhotoKitScanner {
                     let bitrate = dur > 0.1 ? (Double(origBytes) * 8.0) / dur / 1_000_000.0 : 0
                     let subtypes = asset.mediaSubtypes
                     let nasURL = nasAvailable ? nasIndex.findBackup(filename: fname, creationDate: asset.creationDate, expectedBytes: origBytes) : nil
+                    let aiRec = lookupUnraidRecord(nasURL: nasURL, filename: fname, creationDate: asset.creationDate, expectedBytes: origBytes)
 
                     videoItems.append(MediaItem(
                         id: aid,
@@ -757,10 +801,12 @@ public enum PhotoKitScanner {
                         isHDR: false,
                         isSharedOrSynced: PhotoKitHelpers.isSharedOrSynced(asset),
                         canDelete: asset.canPerform(.delete),
+                        duplicateGroupId: aiRec?.exactDupGroupId,
                         albums: assetAlbums[aid] ?? [],
                         hasLocation: asset.location != nil,
                         nasBackupPath: nasURL?.path,
-                        nasBackupVerified: nasURL != nil
+                        nasBackupVerified: nasURL != nil,
+                        nasSha256: aiRec?.sha256
                     ))
                 }
                 if i % vStep == 0 {

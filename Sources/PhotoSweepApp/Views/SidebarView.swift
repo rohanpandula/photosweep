@@ -215,6 +215,11 @@ struct SidebarView: View {
                                         .font(.system(size: 9.5))
                                         .foregroundStyle(Darkroom.textTertiary)
                                 }
+                                if let ai = vm.unraidIndexSummary {
+                                    Text(ai)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(Darkroom.nas)
+                                }
                             }
                             .padding(8)
                             .frame(maxWidth: .infinity, alignment: .leading)
