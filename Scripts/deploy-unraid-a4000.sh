@@ -52,8 +52,11 @@ PY"
 
 elif [ "$MODE" = "--start-full" ]; then
   echo "==> Starting detached full read-only RTX A4000 index container"
-  ssh -o BatchMode=yes "$UNRAID_HOST" "docker rm -f photosweep-a4000-indexer 2>/dev/null || true; \
-    docker run -d --name photosweep-a4000-indexer --gpus all --cpus=8 --restart no \
+  ssh -o BatchMode=yes "$UNRAID_HOST" "HOST_CPUS=\$(nproc 2>/dev/null || echo 4); \
+    CPUS=${INDEXER_CPUS:-12}; \
+    if [ \"\$CPUS\" -gt \"\$HOST_CPUS\" ]; then CPUS=\"\$HOST_CPUS\"; fi; \
+    docker rm -f photosweep-a4000-indexer 2>/dev/null || true; \
+    docker run -d --name photosweep-a4000-indexer --gpus all --cpus=\"\$CPUS\" --restart no \
     --mount type=bind,source=/mnt/user/Media/Photos,target=/photos,readonly \
     -v '${REMOTE_DIR}:/cache' \
     -v '${OUTPUT_DIR}:/output' \
@@ -64,7 +67,8 @@ elif [ "$MODE" = "--start-full" ]; then
     --progress-json /cache/progress.json \
     --gpu-budget-mb 450 \
     --checkpoint-every 500 \
-    --io-workers 6"
+    --batch-size 48 \
+    --io-workers 12"
   echo "==> Started! Monitor with: ssh ${UNRAID_HOST} 'docker logs -f --tail 20 photosweep-a4000-indexer'"
 else
   echo "Usage: $0 [--smoke-test | --start-full]"

@@ -90,6 +90,28 @@ def sha256_file(path: Path, chunk_size: int = 4 * 1024 * 1024) -> str:
     return h.hexdigest()
 
 
+SINGLE_READ_MAX_BYTES = 32 * 1024 * 1024
+
+
+def _decode_pil_to_rgb(pil_img: Image.Image, max_side: int) -> np.ndarray:
+    pil_img = ImageOps.exif_transpose(pil_img)
+    if pil_img.mode != "RGB":
+        pil_img = pil_img.convert("RGB")
+    pil_img.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
+    return np.asarray(pil_img, dtype=np.uint8)
+
+
+def decode_image_rgb_from_bytes(data: bytes, ext: str, max_side: int = 512) -> np.ndarray | None:
+    """Decode already-read non-RAW photo bytes without a second disk open/read."""
+    if ext in RAW_EXTS:
+        return None
+    try:
+        with Image.open(io.BytesIO(data)) as pil_img:
+            return _decode_pil_to_rgb(pil_img, max_side)
+    except Exception:
+        return None
+
+
 def decode_image_gray_rgb(path: Path, max_side: int = 512) -> np.ndarray | None:
     """Decode photo/HEIC/RAW preview thumbnail to RGB uint8 numpy array (capped at max_side)."""
     ext = path.suffix.lower()
@@ -112,11 +134,8 @@ def decode_image_gray_rgb(path: Path, max_side: int = 512) -> np.ndarray | None:
 
         if pil_img is None:
             return None
-        pil_img = ImageOps.exif_transpose(pil_img)
-        if pil_img.mode != "RGB":
-            pil_img = pil_img.convert("RGB")
-        pil_img.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
-        return np.asarray(pil_img, dtype=np.uint8)
+        with pil_img:
+            return _decode_pil_to_rgb(pil_img, max_side)
     except Exception:
         return None
 
@@ -632,25 +651,43 @@ def run_indexer(
 
         def process_decode_and_hash(entry: tuple[str, Path, int, int, bool]) -> tuple[Any, np.ndarray | None]:
             rel, path, fbytes, mtime_ns, is_video = entry
-            try:
-                sha = sha256_file(path)
-            except OSError:
-                return ("FAILED", rel), None
-            if is_video:
+            ext = path.suffix.lower()
+            if not is_video and ext not in RAW_EXTS and fbytes <= SINGLE_READ_MAX_BYTES:
+                try:
+                    with path.open("rb") as f:
+                        data = f.read(fbytes + 1)
+                except OSError:
+                    return ("FAILED", rel), None
+                if len(data) != fbytes:
+                    return ("FAILED", rel), None
+                sha = hashlib.sha256(data).hexdigest()
+                rgb = decode_image_rgb_from_bytes(data, ext)
                 try:
                     st_after = path.stat()
                 except OSError:
                     return ("FAILED", rel), None
                 if int(st_after.st_size) != fbytes or int(st_after.st_mtime_ns) != mtime_ns:
                     return ("FAILED", rel), None
-                return (rel, path.name, fbytes, mtime_ns, is_video, sha, None, None, None, None, None), None
-            rgb = decode_image_gray_rgb(path)
-            try:
-                st_after = path.stat()
-            except OSError:
-                return ("FAILED", rel), None
-            if int(st_after.st_size) != fbytes or int(st_after.st_mtime_ns) != mtime_ns:
-                return ("FAILED", rel), None
+            else:
+                try:
+                    sha = sha256_file(path)
+                except OSError:
+                    return ("FAILED", rel), None
+                if is_video:
+                    try:
+                        st_after = path.stat()
+                    except OSError:
+                        return ("FAILED", rel), None
+                    if int(st_after.st_size) != fbytes or int(st_after.st_mtime_ns) != mtime_ns:
+                        return ("FAILED", rel), None
+                    return (rel, path.name, fbytes, mtime_ns, is_video, sha, None, None, None, None, None), None
+                rgb = decode_image_gray_rgb(path)
+                try:
+                    st_after = path.stat()
+                except OSError:
+                    return ("FAILED", rel), None
+                if int(st_after.st_size) != fbytes or int(st_after.st_mtime_ns) != mtime_ns:
+                    return ("FAILED", rel), None
             if rgb is None:
                 return (rel, path.name, fbytes, mtime_ns, is_video, sha, None, None, None, None, None), None
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -664,100 +701,156 @@ def run_indexer(
         any_cuda_used = False
         any_cuda_fallback = False
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=io_workers) as pool:
-            for start in range(0, len(todo), batch_size):
-                chunk = todo[start : start + batch_size]
-                decoded_pairs = list(pool.map(process_decode_and_hash, chunk))
+        max_in_flight = max(io_workers * 4, batch_size * 2)
+        todo_iter = iter(todo)
+        todo_exhausted = False
+        in_flight_map: dict[concurrent.futures.Future[Any], str] = {}
+        pending_img: list[tuple[Any, np.ndarray]] = []
+        pending_db: list[tuple[Any, ...]] = []
+        pending_failed: list[tuple[str]] = []
+        last_img_flush = time.time()
 
-                meta_with_img: list[tuple[Any, np.ndarray]] = []
-                db_rows: list[tuple[Any, ...]] = []
-                failed_rels: list[tuple[str]] = []
+        def flush_pending(force_img: bool, force_commit: bool) -> None:
+            nonlocal processed, since_checkpoint, failed_count, any_cuda_used, any_cuda_fallback
+            nonlocal cur_mode, last_progress_write, last_img_flush
 
-                for meta, gray in decoded_pairs:
+            now = time.time()
+            while pending_img and (force_img or len(pending_img) >= batch_size or (now - last_img_flush) >= 1.5):
+                chunk_img = pending_img[:batch_size]
+                del pending_img[:batch_size]
+                grays = [g for _, g in chunk_img]
+                sharp_vals, batch_used_cuda = score_batch_sharpness(grays, use_cuda=use_cuda, lap_kernel=lap_k, sobel_x=sx_k, sobel_y=sy_k)
+                if batch_used_cuda:
+                    any_cuda_used = True
+                elif use_cuda and not any_cuda_fallback:
+                    any_cuda_fallback = True
+                    print("[warn] CUDA batch failed; fell back to CPU.", flush=True)
+                batch_device = device_mode if batch_used_cuda else "cpu"
+                for (meta, _gray), sharp in zip(chunk_img, sharp_vals):
+                    rel, fname, fbytes, mtime_ns, is_video, sha, dhash, exp, faces_count, eyes_open, face_sharp = meta
+                    q = combined_quality_score(sharp, exp, faces_count, eyes_open, face_sharp)
+                    sharp_clean = round(float(sharp), 2) if math.isfinite(float(sharp)) else 0.0
+                    pending_db.append(
+                        (
+                            rel,
+                            fname,
+                            fbytes,
+                            mtime_ns,
+                            SCHEMA_VERSION,
+                            int(is_video),
+                            sha,
+                            dhash,
+                            sharp_clean,
+                            q,
+                            int(faces_count),
+                            round(float(eyes_open), 3),
+                            batch_device,
+                        )
+                    )
+                last_img_flush = now
+
+            had_failures = bool(pending_failed)
+            if pending_failed:
+                failed_count += len(pending_failed)
+                conn.executemany("DELETE FROM files WHERE rel_path = ?", pending_failed)
+                pending_failed.clear()
+
+            if pending_db:
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO files (
+                        rel_path, filename, bytes, mtime_ns, schema_version, is_video,
+                        sha256, dhash, sharpness, quality_score, faces_count, eyes_open_score, device_used
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    pending_db,
+                )
+                processed += len(pending_db)
+                since_checkpoint += len(pending_db)
+                pending_db.clear()
+
+            cur_mode = device_mode if (any_cuda_used and not any_cuda_fallback) else (f"{device_mode}+cpu-fallback" if any_cuda_used else "cpu")
+            now = time.time()
+            run_elapsed = max(0.05, now - processing_t0)
+            rate = processed / run_elapsed
+            remaining = max(0, todo_total - processed)
+            eta = round(remaining / rate, 1) if rate > 0.05 and remaining > 0 else (0.0 if remaining == 0 else None)
+
+            should_checkpoint = force_commit or since_checkpoint >= checkpoint_every or had_failures
+            if should_checkpoint and (since_checkpoint > 0 or had_failures or force_commit):
+                conn.commit()
+                if since_checkpoint > 0 or had_failures:
+                    since_checkpoint = 0
+                    print(f"[progress] {processed}/{todo_total} processed ({rate:.1f} files/s, mode={cur_mode})", flush=True)
+
+            if should_checkpoint or (now - last_progress_write) >= 2.0:
+                emit_progress("running", rate_per_sec=rate, eta_seconds=eta, mode_override=cur_mode)
+                last_progress_write = now
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=io_workers)
+        aborted = False
+
+        def refill_pool() -> None:
+            nonlocal todo_exhausted
+            while not stop_requested and not todo_exhausted and len(in_flight_map) < max_in_flight:
+                try:
+                    entry = next(todo_iter)
+                except StopIteration:
+                    todo_exhausted = True
+                    break
+                fut = pool.submit(process_decode_and_hash, entry)
+                in_flight_map[fut] = entry[0]
+
+        try:
+            refill_pool()
+            while in_flight_map:
+                if stop_requested:
+                    break
+                done, _pending = concurrent.futures.wait(
+                    set(in_flight_map.keys()),
+                    timeout=0.5,
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                for fut in done:
+                    in_flight_map.pop(fut)
+                    # Propagate unexpected worker exceptions so systemic bugs preserve the prior snapshot
+                    meta, gray = fut.result()
                     if meta is None:
                         continue
                     if isinstance(meta, tuple) and len(meta) == 2 and meta[0] == "FAILED":
                         rel = meta[1]
-                        failed_rels.append((rel,))
+                        pending_failed.append((rel,))
                         print(f"[warn] Failed to read {rel}; dropping stale cache entry for retry.", flush=True)
                         continue
                     if gray is not None:
-                        meta_with_img.append((meta, gray))
+                        pending_img.append((meta, gray))
                     else:
                         rel, fname, fbytes, mtime_ns, is_video, sha = meta[:6]
-                        db_rows.append((rel, fname, fbytes, mtime_ns, SCHEMA_VERSION, int(is_video), sha, None, None, None, None, None, "hash-only"))
+                        pending_db.append((rel, fname, fbytes, mtime_ns, SCHEMA_VERSION, int(is_video), sha, None, None, None, None, None, "hash-only"))
 
-                if failed_rels:
-                    failed_count += len(failed_rels)
-                    conn.executemany("DELETE FROM files WHERE rel_path = ?", failed_rels)
+                refill_pool()
+                flush_pending(force_img=not in_flight_map, force_commit=not in_flight_map)
 
-                if meta_with_img:
-                    grays = [g for _, g in meta_with_img]
-                    sharp_vals, batch_used_cuda = score_batch_sharpness(grays, use_cuda=use_cuda, lap_kernel=lap_k, sobel_x=sx_k, sobel_y=sy_k)
-                    if batch_used_cuda:
-                        any_cuda_used = True
-                    elif use_cuda and not any_cuda_fallback:
-                        any_cuda_fallback = True
-                        print("[warn] CUDA batch failed; fell back to CPU.", flush=True)
-                    batch_device = device_mode if batch_used_cuda else "cpu"
-                    for (meta, _gray), sharp in zip(meta_with_img, sharp_vals):
-                        rel, fname, fbytes, mtime_ns, is_video, sha, dhash, exp, faces_count, eyes_open, face_sharp = meta
-                        q = combined_quality_score(sharp, exp, faces_count, eyes_open, face_sharp)
-                        sharp_clean = round(float(sharp), 2) if math.isfinite(float(sharp)) else 0.0
-                        db_rows.append(
-                            (
-                                rel,
-                                fname,
-                                fbytes,
-                                mtime_ns,
-                                SCHEMA_VERSION,
-                                int(is_video),
-                                sha,
-                                dhash,
-                                sharp_clean,
-                                q,
-                                int(faces_count),
-                                round(float(eyes_open), 3),
-                                batch_device,
-                            )
-                        )
-
-                if db_rows:
-                    conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO files (
-                            rel_path, filename, bytes, mtime_ns, schema_version, is_video,
-                            sha256, dhash, sharpness, quality_score, faces_count, eyes_open_score, device_used
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        db_rows,
-                    )
-                    processed += len(db_rows)
-                    since_checkpoint += len(db_rows)
-
-                cur_mode = device_mode if (any_cuda_used and not any_cuda_fallback) else (f"{device_mode}+cpu-fallback" if any_cuda_used else "cpu")
+            if stop_requested:
+                for fut in list(in_flight_map.keys()):
+                    fut.cancel()
+                in_flight_map.clear()
+                flush_pending(force_img=True, force_commit=True)
                 now = time.time()
                 run_elapsed = max(0.05, now - processing_t0)
                 rate = processed / run_elapsed
                 remaining = max(0, todo_total - processed)
                 eta = round(remaining / rate, 1) if rate > 0.05 and remaining > 0 else (0.0 if remaining == 0 else None)
-
-                if stop_requested:
-                    conn.commit()
-                    emit_progress("paused", rate_per_sec=rate, eta_seconds=eta, mode_override=cur_mode)
-                    print(f"[paused] {cached_at_start + processed}/{total_files} checkpointed on SIGTERM.", flush=True)
-                    return {"version": SCHEMA_VERSION, "paused": True, "totalFiles": total_files, "completedFiles": cached_at_start + processed}
-
-                should_checkpoint = since_checkpoint >= checkpoint_every or (start + batch_size) >= len(todo) or bool(failed_rels)
-                if should_checkpoint:
-                    conn.commit()
-                    since_checkpoint = 0
-                    elapsed = max(0.01, now - t0)
-                    print(f"[progress] {processed}/{todo_total} processed ({processed / elapsed:.1f} files/s, mode={cur_mode})", flush=True)
-
-                if should_checkpoint or (now - last_progress_write) >= 2.0:
-                    emit_progress("running", rate_per_sec=rate, eta_seconds=eta, mode_override=cur_mode)
-                    last_progress_write = now
+                emit_progress("paused", rate_per_sec=rate, eta_seconds=eta, mode_override=cur_mode)
+                print(f"[paused] {cached_at_start + processed}/{total_files} checkpointed on SIGTERM.", flush=True)
+                return {"version": SCHEMA_VERSION, "paused": True, "totalFiles": total_files, "completedFiles": cached_at_start + processed}
+        except BaseException:
+            aborted = True
+            for fut in list(in_flight_map.keys()):
+                fut.cancel()
+            raise
+        finally:
+            pool.shutdown(wait=not (stop_requested or aborted), cancel_futures=(stop_requested or aborted))
 
         final_device_mode = device_mode if (any_cuda_used and not any_cuda_fallback) else (f"{device_mode}+cpu-fallback" if any_cuda_used else ("cpu" if not todo else "cpu"))
         if not todo and use_cuda:

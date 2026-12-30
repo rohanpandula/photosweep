@@ -293,6 +293,106 @@ class IndexerTests(unittest.TestCase):
             p = json.loads(prog.read_text(encoding="utf-8"))
             self.assertEqual(p["status"], "paused")
 
+    def test_single_read_hash_matches_streaming_and_sliding_window_avoids_stall(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "photos"
+            root.mkdir()
+            db = Path(tmp) / "cache.sqlite"
+            out = Path(tmp) / "unraid_index.json"
+
+            slow_img = root / "img_0_slow.jpg"
+            self._make_sharp_image(slow_img, offset=0)
+            expected_sha = indexer.sha256_file(slow_img)
+            for i in range(1, 9):
+                self._make_sharp_image(root / f"img_{i}.jpg", offset=i * 3)
+
+            real_decode_bytes = indexer.decode_image_rgb_from_bytes
+            slow_entered = threading.Event()
+            release_slow = threading.Event()
+            lock = threading.Lock()
+            completed_before_slow = 0
+            max_batch_seen = 0
+            real_score = indexer.score_batch_sharpness
+
+            def timed_decode(data: bytes, ext: str, max_side: int = 512):
+                nonlocal completed_before_slow
+                if len(data) == slow_img.stat().st_size and indexer.hashlib.sha256(data).hexdigest() == expected_sha:
+                    slow_entered.set()
+                    release_slow.wait(timeout=2.0)
+                else:
+                    res = real_decode_bytes(data, ext, max_side=max_side)
+                    with lock:
+                        if not release_slow.is_set():
+                            completed_before_slow += 1
+                            if completed_before_slow >= 6:
+                                release_slow.set()
+                    return res
+                return real_decode_bytes(data, ext, max_side=max_side)
+
+            def bounded_score(grays, **kwargs):
+                nonlocal max_batch_seen
+                max_batch_seen = max(max_batch_seen, len(grays))
+                return real_score(grays, **kwargs)
+
+            with mock.patch.object(indexer, "decode_image_rgb_from_bytes", side_effect=timed_decode), \
+                 mock.patch.object(indexer, "score_batch_sharpness", side_effect=bounded_score):
+                res = indexer.run_indexer(
+                    photos_dir=root,
+                    cache_db=db,
+                    output_json=out,
+                    io_workers=4,
+                    batch_size=3,
+                    force_cpu=True,
+                )
+            self.assertEqual(res["totalFiles"], 9)
+            self.assertTrue(slow_entered.is_set())
+            # Must prove work beyond the first batch (3) completed while slow_img was still blocked
+            self.assertGreaterEqual(completed_before_slow, 6)
+            self.assertLessEqual(max_batch_seen, 3)
+            by_name = {f["filename"]: f for f in res["files"]}
+            self.assertEqual(by_name["img_0_slow.jpg"]["sha256"], expected_sha)
+
+    def test_single_read_detects_post_decode_mutation_and_unexpected_error_preserves_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "photos"
+            root.mkdir()
+            db = Path(tmp) / "cache.sqlite"
+            out = Path(tmp) / "unraid_index.json"
+            prog = Path(tmp) / "progress.json"
+
+            img_path = root / "sample.jpg"
+            self._make_sharp_image(img_path)
+            res1 = indexer.run_indexer(photos_dir=root, cache_db=db, output_json=out, force_cpu=True)
+            self.assertEqual(res1["totalFiles"], 1)
+            prev_export = out.read_text(encoding="utf-8")
+
+            # Mutate during decode -> must mark partial failure, NOT record stale hash
+            self._make_sharp_image(img_path, offset=7)
+            st = img_path.stat()
+            os.utime(img_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            real_decode = indexer.decode_image_rgb_from_bytes
+
+            def mutate_during_decode(data: bytes, ext: str, max_side: int = 512):
+                out_rgb = real_decode(data, ext, max_side=max_side)
+                self._make_sharp_image(img_path, offset=11)
+                return out_rgb
+
+            with mock.patch.object(indexer, "decode_image_rgb_from_bytes", side_effect=mutate_during_decode):
+                res_mut = indexer.run_indexer(photos_dir=root, cache_db=db, output_json=out, force_cpu=True)
+            self.assertEqual(res_mut["totalFiles"], 0)
+            p_mut = json.loads(prog.read_text(encoding="utf-8"))
+            self.assertEqual(p_mut["status"], "partial")
+            self.assertEqual(p_mut["failedCount"], 1)
+
+            # Unexpected worker exception must propagate and preserve prior export
+            out.write_text(prev_export, encoding="utf-8")
+            self._make_sharp_image(img_path, offset=15)
+            with mock.patch.object(indexer, "get_worker_cascades", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    indexer.run_indexer(photos_dir=root, cache_db=db, output_json=out, force_cpu=True)
+            self.assertEqual(out.read_text(encoding="utf-8"), prev_export)
+
 
 if __name__ == "__main__":
     unittest.main()
