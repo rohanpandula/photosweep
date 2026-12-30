@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111318">
-  <meta name="description" content="Review RAW pairs, large photos, videos and bursts in Apple Photos. Estimate savings and verify your archives with PhotoSweep for macOS.">
-  <title>PhotoSweep — Precision cleanup for Apple Photos</title>
+  <meta name="description" content="Review RAW pairs, oversized TIFFs, huge videos, and bursts in Apple Photos with smart batch suggestions, multi-selection, SHA-256 verified archives, and an optional Unraid GPU indexer.">
+  <title>PhotoSweep for macOS</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css">
   <script defer src="app.js"></script>
@@ -49,7 +49,7 @@
     <div class="wrap nav">
       <a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg>PhotoSweep</a>
       <nav id="nav" aria-label="Main">
-        <a href="#buckets">Buckets</a><a href="#controls">Controls</a><a href="#safety">Safety</a><a href="#estimator">Estimator</a><a href="#quick-start">Quick Start</a>
+        <a href="#buckets">Buckets</a><a href="#controls">Controls</a><a href="#safety">Safety</a><a href="#estimator">Estimator</a><a href="#quick-start">Quick start</a><a href="https://github.com/rohanpandula/photosweep">GitHub</a>
       </nav>
       <a class="platform" href="#quick-start"><svg aria-hidden="true"><use href="#apple"/></svg>macOS 14+ <span>· &nbsp;Native SwiftUI</span></a>
       <button id="menu" aria-label="Navigation" aria-expanded="false" aria-controls="nav"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
@@ -60,9 +60,9 @@
       <div class="sky" aria-hidden="true"><canvas></canvas><i></i><i></i></div>
       <div class="intro wrap">
         <h1 id="title">Reclaim terabytes.<br><span>Protect your originals.</span></h1>
-        <p>Clean up Apple Photos and iCloud Photos with PhotoKit. Browse without iCloud downloads, verify exports with SHA‑256, and resume where you left off.</p>
+        <p>Clean up Apple Photos and iCloud Photos with PhotoKit. Spot oversized TIFFs and videos with smart batch suggestions, select multiple items with ⌘/⇧+Click or ⌘A, verify exports with SHA-256, and optionally index your NAS with a read-only Unraid GPU container.</p>
         <div class="actions">
-          <a class="btn primary" href="#quick-start"><svg aria-hidden="true"><use href="#terminal"/></svg>Quick Start</a>
+          <a class="btn primary" href="#quick-start"><svg aria-hidden="true"><use href="#terminal"/></svg>Quick start</a>
           <a class="btn" href="#estimator"><svg aria-hidden="true"><use href="#chart"/></svg>Estimate savings</a>
         </div>
       </div>
@@ -74,12 +74,12 @@
             <img src="assets/shot-raw-jpeg.png" alt="RAW and JPEG pairs with estimated savings and a metadata inspector" fetchpriority="high">
             <img src="assets/shot-loupe.png" alt="Side-by-side inspection of a RAW file and its JPEG" aria-hidden="true">
             <img src="assets/shot-videos.png" alt="Large videos sorted in the grid with HEVC options" aria-hidden="true">
-            <img src="assets/shot-large-photos.png" alt="Large photos with downscale settings" aria-hidden="true">
+            <img src="assets/shot-large-photos.png" alt="Large photos grid with a 612 MB uncompressed TIFF, smart batch suggestions, multi-selection bar, and batch inspector" aria-hidden="true">
             <img src="assets/shot-bursts.png" alt="Burst loupe and frame-by-frame filmstrip" aria-hidden="true">
             <img src="assets/shot-raw-only.png" alt="Standalone RAW files available for conversion" aria-hidden="true">
           </button>
         </div>
-        <figcaption><span id="caption" aria-live="polite"></span><span>Atomic exports · Resumable journal · Stream Deck +</span></figcaption>
+        <figcaption><span id="caption" aria-live="polite"></span><span>Smart batches · Atomic exports · Resumable journal · Stream Deck +</span></figcaption>
       </figure>
     </section>
 
@@ -94,17 +94,17 @@
         </a>
         <a href="#preview" class="videos">
           <svg aria-hidden="true"><use href="#video"/></svg><h3>Huge Videos</h3>
-          <p>Sort by bitrate or duration and group duplicates. Press <kbd>H</kbd> for HEVC transcode. PhotoSweep protects HDR, Dolby Vision, Cinematic, Slo-Mo, Spatial and edited clips.</p>
+          <p>Sort by bitrate or duration and check the HEVC Easy Wins batch. With the optional Unraid indexer, exact SHA-256 duplicates are separated from metadata candidates. Press <kbd>H</kbd> for HEVC transcode while HDR, Dolby Vision, Cinematic, Slo-Mo, Spatial, and edited clips stay protected.</p>
           <span>Preview videos <svg aria-hidden="true"><use href="#arrow"/></svg></span>
         </a>
         <a href="#preview" class="large">
           <svg aria-hidden="true"><use href="#photo"/></svg><h3>Large Photos</h3>
-          <p>Downscale with ImageIO. Keep EXIF, GPS and the original color profile, with pixels oriented upright.</p>
-          <span>Preview downscaling <svg aria-hidden="true"><use href="#arrow"/></svg></span>
+          <p>Spots 600 MB uncompressed TIFFs and oversized JPEGs automatically so you can select them as a batch and downscale with ImageIO while preserving EXIF, GPS, orientation, and color profiles.</p>
+          <span>Preview batch downscaling <svg aria-hidden="true"><use href="#arrow"/></svg></span>
         </a>
         <a href="#preview" class="bursts">
           <svg aria-hidden="true"><use href="#burst"/></svg><h3>Bursts</h3>
-          <p>Review native Apple Bursts and camera rapid-fire sequences. Toggle keepers with <kbd>T</kbd> in the loupe, then decide on the whole group at once.</p>
+          <p>Review native Apple Bursts (using Apple auto-picks) and camera rapid-fire sequences with optional RTX A4000 focus and face ranking. Toggle keepers with <kbd>T</kbd> in the loupe, then decide on the whole group at once.</p>
           <span>Preview filmstrip <svg aria-hidden="true"><use href="#arrow"/></svg></span>
         </a>
         <a href="#preview" class="standalone">
@@ -141,7 +141,8 @@
             <div><h4>Right hand · Navigate</h4>
               <p><kbd>←</kbd><kbd>→</kbd> Navigate</p><p><kbd>[</kbd><kbd>]</kbd> Burst group</p>
               <p><kbd>N</kbd> Next undecided</p><p><kbd>G</kbd> Grid / Loupe</p>
-              <p><kbd>Space</kbd> Play / Zoom</p><p><kbd>⌘↩</kbd> Review</p>
+              <p><kbd>Space</kbd> Play / Zoom</p><p><kbd>⌘A</kbd> Select all visible</p>
+              <p><kbd>⌘/⇧Click</kbd> Multi-select</p><p><kbd>⌘↩</kbd> Review</p>
             </div>
           </div>
           <button class="btn small" data-zoom><kbd>?</kbd> All shortcuts <svg aria-hidden="true"><use href="#expand"/></svg>
@@ -168,6 +169,8 @@
             <dd>Explicit Keep decisions survive Clear Queue. Reset All clears them too. Check your queued actions and local free space before applying. PhotoSweep runs its own disk space preflight.</dd>
             <dt>Resume interrupted work</dt>
             <dd><code>session.json</code> saves decisions and settings. The per-asset journal, <code>active_journal.json</code>, lets you resume a paused or interrupted run.</dd>
+            <dt>Optional Unraid GPU indexer</dt>
+            <dd>The Docker container mounts your NAS photos read-only, computes SHA-256 hashes, dHash clusters, and burst focus scores locally, and never modifies NAS files. In the app, matches show as <code>NAS Match · A4000 Indexed</code> rather than claiming a live PhotoKit hash comparison.</dd>
           </dl>
         </div>
         <button class="review" data-zoom aria-label="Enlarge Review and Apply Queue screenshot"><img src="assets/shot-review.png" alt="Review and Apply Queue with sample decisions, safety checks and storage estimates"></button>
@@ -204,25 +207,28 @@
     </section>
 
     <section class="wrap block" id="quick-start">
-      <div class="kicker">05 / Quick Start</div>
+      <div class="kicker">05 / Quick start</div>
       <h2>Build PhotoSweep on your Mac.</h2>
       <div class="setup">
         <div>
-          <p>Run these commands from the project root with macOS 14+ and Xcode’s Swift 6 toolchain.</p>
+          <p>Run these commands with macOS 14+ and Xcode’s Swift 6 toolchain.</p>
+          <p><strong>Demo mode</strong> Launch with <code>open build/PhotoSweep.app --args --demo</code> to explore synthetic libraries, smart batches, and multi-selection without touching Apple Photos.</p>
           <p><strong>Optional hardware</strong> The Elgato Stream Deck + plugin uses its built-in Node 24 host with zero dependencies. Skip its install step if you use the keyboard alone.</p>
-          <p><strong>Optional archive</strong> Mount an Unraid or NAS SMB share to export originals off your Mac.</p>
+          <p><strong>Optional NAS indexing</strong> Run the read-only Docker indexer on Unraid to populate SHA-256 video duplicates and burst quality scores. Override <code>UNRAID_HOST</code> if your server uses another hostname or IP.</p>
         </div>
         <ol class="commands">
+          <li><code>git clone https://github.com/rohanpandula/photosweep.git && cd photosweep</code></li>
           <li><code>swift test</code></li>
           <li><code>node --test StreamDeck/test/plugin.test.mjs</code></li>
           <li><code>./Scripts/build-app.sh</code></li>
           <li><small>Optional · Stream Deck +</small><code>./Scripts/install-streamdeck.sh</code></li>
+          <li><small>Optional · Unraid GPU indexer</small><code>UNRAID_HOST=root@unraid.local ./Scripts/deploy-unraid-a4000.sh --smoke-test</code></li>
           <li><code>open build/PhotoSweep.app</code></li>
         </ol>
       </div>
     </section>
   </main>
-  <footer class="wrap"><a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg>PhotoSweep</a><span>Screenshots use synthetic photos.</span><a href="#top">Back to top ↑</a></footer>
+  <footer class="wrap"><a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg>PhotoSweep</a><span>Screenshots use synthetic photos.</span><a href="https://github.com/rohanpandula/photosweep">GitHub</a><a href="#top">Back to top ↑</a></footer>
   <dialog aria-label="Screenshot viewer"><button aria-label="Close screenshot" autofocus><svg aria-hidden="true"><use href="#close"/></svg></button><img src="assets/shot-raw-jpeg.png" alt=""></dialog>
 </body>
 </html>

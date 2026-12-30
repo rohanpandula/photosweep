@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-UNRAID_HOST="${UNRAID_HOST:-root@10.0.0.100}"
+UNRAID_HOST="${UNRAID_HOST:-root@unraid.local}"
 REMOTE_DIR="/mnt/user/appdata/photosweep-indexer"
 OUTPUT_DIR="/mnt/user/Media/PhotoSweep-Index"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

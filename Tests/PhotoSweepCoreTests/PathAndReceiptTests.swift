@@ -4,7 +4,7 @@ import XCTest
 
 final class PathAndReceiptTests: XCTestCase {
     func testRejectsPhotosLibraryPaths() {
-        let bad1 = URL(fileURLWithPath: "/Users/rohan/Pictures/Photos Library.photoslibrary/backups")
+        let bad1 = URL(fileURLWithPath: "/Users/example/Pictures/Photos Library.photoslibrary/backups")
         let bad2 = URL(fileURLWithPath: "/tmp/Test.PhotosLibrary")
         XCTAssertThrowsError(try PathValidator.validateOutputDirectory(bad1))
         XCTAssertThrowsError(try PathValidator.validateOutputDirectory(bad2))

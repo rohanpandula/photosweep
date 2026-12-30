@@ -6,10 +6,10 @@ const icon = name => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
 
 const buckets = [
   { name: "RAW + JPEG", icon: "pair", color: "teal", clean: "Strip RAW", caption: "Check paired files and see what stays with the JPEG." },
-  { name: "Huge Videos", icon: "video", color: "blue", clean: "HEVC", caption: "Compare clip sizes and check HEVC eligibility." },
-  { name: "Large Photos", icon: "photo", color: "indigo", clean: "Downscale", caption: "Preview the savings from a smaller image." },
-  { name: "Bursts", icon: "burst", color: "amber", clean: "Keep Best", caption: "Step through the filmstrip to mark keepers." },
-  { name: "RAW Only", icon: "raw", color: "orange", clean: "Convert", caption: "Review standalone RAW files before converting." }
+  { name: "Huge Videos", icon: "video", color: "blue", clean: "HEVC", caption: "Review HEVC Easy Wins, duplicates, and protected video subtypes." },
+  { name: "Large Photos", icon: "photo", color: "indigo", clean: "Downscale", caption: "Spot 600 MB uncompressed TIFFs and queue them together with multi-selection." },
+  { name: "Bursts", icon: "burst", color: "amber", clean: "Keep Best", caption: "Step through the filmstrip to toggle keepers across Apple Bursts and rapid-fire shots." },
+  { name: "RAW Only", icon: "raw", color: "orange", clean: "Convert", caption: "Review standalone RAW files before converting to 16-bit Display P3." }
 ];
 const views = [...buckets];
 views.splice(1, 0, { name: "Side-by-Side Loupe", icon: "loupe", color: "teal", caption: "Compare RAW and JPEG side by side." });
