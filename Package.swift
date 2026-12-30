@@ -17,7 +17,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "PhotoSweepApp",
-            dependencies: ["PhotoSweepCore"]
+            dependencies: ["PhotoSweepCore"],
+            linkerSettings: [
+                .linkedFramework("AVKit")
+            ]
         ),
         .testTarget(
             name: "PhotoSweepCoreTests",

@@ -235,7 +235,7 @@ struct LoupeCullView: View {
     private func videoStage(_ item: MediaItem) -> some View {
         ZStack {
             if let player {
-                VideoPlayer(player: player)
+                NativeVideoPlayerView(player: player)
                     .padding(12)
             } else {
                 AsyncAssetThumbnail(
@@ -771,5 +771,31 @@ struct ZoomablePhotoPane: View {
                 self.sourceLabel = res.sourceLabel
             }
         }
+    }
+}
+
+/// Direct AppKit AVPlayerView wrapper so we link AVKit.framework directly and avoid
+/// the `_AVKit_SwiftUI` generic subclass metadata crash (`getSuperclassMetadata`) on macOS 27.4.
+struct NativeVideoPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.videoGravity = .resizeAspect
+        view.showsFullScreenToggleButton = true
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {
+        if nsView.player !== player {
+            nsView.player = player
+        }
+    }
+
+    static func dismantleNSView(_ nsView: AVPlayerView, coordinator: ()) {
+        nsView.player?.pause()
+        nsView.player = nil
     }
 }

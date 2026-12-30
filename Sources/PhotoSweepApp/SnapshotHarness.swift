@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import PhotoSweepCore
 import SwiftUI
@@ -131,7 +132,15 @@ enum SnapshotHarness {
             render(ContentView(vm: vm), size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("12_raw_only_grid_1440x900.png"))
         }
 
-        print("Rendered 12 snapshots to \(outputDirectory.path)")
+        // 13. Native AVPlayerView Smoke Snapshot (1440x900)
+        do {
+            let playerView = NativeVideoPlayerView(player: AVPlayer())
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
+            render(playerView, size: CGSize(width: 1440, height: 900), to: outputDirectory.appendingPathComponent("13_video_loupe_player_1440x900.png"))
+        }
+
+        print("Rendered 13 snapshots to \(outputDirectory.path)")
     }
 
     private static func render<V: View>(_ view: V, size: CGSize, to url: URL) {
